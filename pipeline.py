@@ -10,12 +10,14 @@ import numpy as np
 import open_clip
 import torch
 from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
 from torchvision.ops import nms
 from ultralytics import YOLO
 
 HERE = Path(__file__).parent
 DATA = HERE / "data"
-DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
+register_heif_opener()  # iPhone HEIC photos
+DEVICE = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 BIRD_CLASS = 14  # COCO
 # BioCLIP second opinion on each detector box: is this a bird at all?
 BIRD_PROMPTS = ["a photo of a bird.", "a photo of Animalia Chordata Aves."]

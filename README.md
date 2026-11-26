@@ -18,7 +18,8 @@ run on your own computer.
 - Drag and drop a folder, loose photos, or a `.zip`; or choose a folder or files from a picker.
 - Paste a folder path on the same machine (photos are read in place, not copied).
 - Paste a Google Photos shared album link; the original files are downloaded with their EXIF timestamps.
-- JPEG, PNG and TIFF photos. Time, GPS and camera model are read from EXIF.
+- JPEG, PNG, TIFF and HEIC photos. Time, GPS and camera model are read from EXIF. Files that can't be opened are
+  skipped and listed, not fatal.
 
 **Detection and identification**
 
@@ -67,8 +68,8 @@ run on your own computer.
 
 ## Quickstart
 
-Needs Python 3.12. Tested on macOS with Apple Silicon, where the models run on the GPU; elsewhere they run on the
-CPU.
+Needs Python 3.12. Tested on macOS with Apple Silicon, where the models run on the GPU. An NVIDIA GPU is used via
+CUDA if present; otherwise they run on the CPU.
 
 ```sh
 git clone https://github.com/nweir127/birdlist.git && cd birdlist

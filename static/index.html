@@ -214,6 +214,8 @@ td.num{font:600 18px var(--band);text-align:right;width:50px}
 .picknote{font-size:12px;color:var(--muted);margin-top:4px}
 .picknote .link{color:var(--sky);background:none;border:0;padding:0;font-size:inherit;text-decoration:underline;cursor:pointer}
 .warn{border:1px solid #f0a45766;background:#f0a45712;border-radius:10px;padding:10px 14px;margin:0 0 16px}
+.warn-text{color:#f0a457}.warn-text a{color:inherit}
+#skippedNote{border:1px solid #f0a45766;background:#f0a45712;border-radius:10px;padding:10px 14px;margin:0 0 16px}
 ol.steps{padding-left:20px}
 ol.steps li{margin-bottom:8px}
 a{color:var(--sky)}
@@ -261,6 +263,7 @@ a{color:var(--sky)}
 <section id="details" class="hidden"><div class="page">
   <h2>Outing details</h2>
   <p>Filled in from the photos and the folder name. Check the start time and location; eBird uses them to match your checklist to a place and season.</p>
+  <div class="note hidden" id="skippedNote"></div>
   <fieldset>
     <legend>When</legend>
     <div class="clock">
@@ -285,7 +288,7 @@ a{color:var(--sky)}
       <label>State / province code<input id="state" placeholder="CA"></label>
       <label>Country code<input id="country" placeholder="US"></label>
     </div>
-    <div class="note">Your camera doesn't record GPS, so this came from looking up the folder name. <a id="mapLink" target="_blank" rel="noopener">Check it on a map</a>. When you import, eBird lets you match it to the hotspot.</div>
+    <div class="note"><span id="placeNote"></span> <a id="mapLink" target="_blank" rel="noopener">Check it on a map</a>. When you import, eBird lets you match it to the hotspot.</div>
     <div id="relabelBox" style="margin:12px 0 0;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
       <button class="btn" id="relabelBtn">Re-identify birds for this location</button>
       <span id="relabelMsg" class="note" style="margin:0"></span>
@@ -502,7 +505,7 @@ async function poll() {
       for (const d of p.dets) { const m = mine.get(d.id); if (m) { m.guesses = d.guesses; if (!m.user) m.code = d.code; } } });
     changed = true; toast('Birds re-identified for the new location');
   }
-  S.relabel = fresh.relabel; S.species_at = fresh.species_at;
+  S.relabel = fresh.relabel; S.species_at = fresh.species_at; S.error = fresh.error; S.needs_place = fresh.needs_place;
   if (show.tab === 'details') relabelNote();
   if (!S.processing && !S.relabel) clearInterval(pollT);
   renderProgress();
@@ -511,6 +514,7 @@ async function poll() {
 function renderProgress() {
   const done = S.photos.filter(p => p.done).length, n = S.photos.length;
   if (S.relabel) { $('#progress').innerHTML = `<span>Re-identifying ${S.relabel.done} of ${S.relabel.total}</span><span class="bar"><i style="width:${100*S.relabel.done/S.relabel.total}%"></i></span>`; return; }
+  if (done < n && !S.processing) { $('#progress').innerHTML = `<span class="warn-text">${S.needs_place ? 'Waiting for a location' : `Stopped at ${done} of ${n}`} · <a href="#" data-go="details">Details</a></span>`; $('#progress [data-go]').onclick = e => { e.preventDefault(); show('details'); }; return; }
   $('#progress').innerHTML = done < n
     ? `<span>Identifying ${done} of ${n}</span><span class="bar"><i style="width:${100*done/n}%"></i></span>`
     : `<span>${n} photos checked for birds</span>`;
@@ -586,9 +590,16 @@ function firstCorrected() {
 function renderDetails() {
   const m = S.meta, f = firstCorrected();
   const raw = m.first ? new Date(m.first) : null;
-  $('#camTime').textContent = raw ? raw.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) : 'no time in photos';
+  $('#camTime').textContent = raw && !m.time_manual ? raw.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) : 'no time in photos';
+  const gps = S.photos.some(p => p.gps);
+  $('#placeNote').textContent = gps ? 'Taken from the GPS in your photos.'
+    : S.needs_place ? `Couldn't find a place from the name "${S.name}". Enter the latitude and longitude, then start identifying below.`
+    : "Your camera doesn't record GPS, so this came from looking up the folder name.";
+  const sk = S.skipped || [];
+  $('#skippedNote').classList.toggle('hidden', !sk.length);
+  $('#skippedNote').textContent = sk.length ? `${sk.length} file${sk.length > 1 ? 's' : ''} couldn't be opened and ${sk.length > 1 ? 'were' : 'was'} left out: ${sk.map(f => f.name).join(', ')}` : '';
   if (f) { $('#actualTime').value = `${pad(f.getHours())}:${pad(f.getMinutes())}`; $('#actualDate').value = `${f.getFullYear()}-${pad(f.getMonth()+1)}-${pad(f.getDate())}`; }
-  const span = m.first && m.last ? Math.max(1, Math.round((new Date(m.last) - new Date(m.first)) / 60000)) : '';
+  const span = m.first && m.last && !m.time_manual ? Math.max(1, Math.round((new Date(m.last) - new Date(m.first)) / 60000)) : '';
   m.duration ??= span;
   $('#duration').value = m.duration;
   for (const k of ['protocol','observers','location','lat','lng','state','country','comments']) $('#'+k).value = m[k] ?? '';
@@ -598,13 +609,23 @@ function renderDetails() {
   clockNote();
 }
 function clockNote() {
+  if (!S.meta.first || S.meta.time_manual) {
+    $('#clockNote').textContent = 'Your photos have no time in them, so enter when the outing started. eBird needs a date and start time.';
+    $('.clock .was').style.textDecoration = 'none'; return;
+  }
   const o = S.meta.clock_offset_min, h = Math.floor(Math.abs(o) / 60), mm = Math.abs(o) % 60;
   $('#clockNote').textContent = o ? `Shifting every photo by ${o > 0 ? '+' : '−'}${h} h${mm ? ` ${mm} min` : ''}. This correction is remembered for your ${S.meta.camera}.` : `Camera clock taken as correct for your ${S.meta.camera}.`;
   $('.clock .was').style.textDecoration = o ? '' : 'none';
 }
+const localIso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
 function setActual() {
-  if (!S.meta.first || !$('#actualTime').value || !$('#actualDate').value) return;
+  if (!$('#actualTime').value || !$('#actualDate').value) return;
   const actual = new Date(`${$('#actualDate').value}T${$('#actualTime').value}`);
+  if (!S.meta.first || S.meta.time_manual) {  // photos carry no time: take the typed one as the start, camera clock untouched
+    S.meta.first = S.meta.last = localIso(new Date(actual - S.meta.clock_offset_min * 60000));
+    S.meta.time_manual = true;
+    clockNote(); return save();
+  }
   const raw = new Date(S.meta.first); raw.setSeconds(0, 0);
   S.meta.clock_offset_min = Math.round((actual - raw) / 60000);
   clockNote(); save();
@@ -621,7 +642,19 @@ for (const k of ['duration','protocol','observers','location','lat','lng','state
 }
 // species IDs depend on the location (it picks the regional species list), so offer to redo them when it moves
 const moved = () => S.species_at && (Math.abs(S.species_at[0] - S.meta.lat) > 1e-4 || Math.abs(S.species_at[1] - S.meta.lng) > 1e-4);
+const pending = () => !S.processing && !S.relabel && S.photos.some(p => !p.done);
 function relabelNote() {
+  if (pending()) {
+    const noPlace = S.meta.lat == null || S.meta.lng == null || $('#lat').value === '' || $('#lng').value === '';
+    $('#relabelBox').className = 'warn';
+    $('#relabelBtn').className = 'btn primary'; $('#relabelBtn').disabled = noPlace;
+    $('#relabelBtn').textContent = S.photos.some(p => p.done) ? 'Resume identifying birds' : 'Start identifying birds';
+    $('#relabelMsg').textContent = S.error ? `Identifying stopped: ${S.error}`
+      : noPlace ? 'Enter a latitude and longitude first: the location decides which species are likely.'
+      : S.needs_place ? 'Ready when you are.' : 'Identifying stopped before every photo was done.';
+    return;
+  }
+  $('#relabelBtn').textContent = 'Re-identify birds for this location';
   const r = S.relabel, busy = r || S.processing;
   $('#relabelBox').className = moved() && !r ? 'warn' : '';
   $('#relabelBtn').className = moved() ? 'btn primary' : 'btn';
@@ -633,9 +666,12 @@ function relabelNote() {
 }
 $('#relabelBtn').onclick = async () => {
   clearTimeout(saveT);
-  try { await saveNow(); await api(`/api/outings/${S.id}/relabel`, {method:'POST'}); }
+  const start = pending();
+  try { await saveNow(); await api(`/api/outings/${S.id}/${start ? 'process' : 'relabel'}`, {method:'POST'}); }
   catch (e) { return toast(e.message); }
-  S.relabel = {done: 0, total: S.photos.length}; relabelNote(); renderProgress();
+  if (start) { S.processing = true; S.error = null; S.needs_place = false; }
+  else S.relabel = {done: 0, total: S.photos.filter(p => p.dets.length).length};
+  relabelNote(); renderProgress();
   clearInterval(pollT); pollT = setInterval(poll, 2000);
 };
 
@@ -649,7 +685,7 @@ function renderStage() {
   $('#ignoredMsg').classList.toggle('hidden', !ph.ignored || !ph.done);
   $('#ignoreBtn').setAttribute('aria-pressed', !!ph.ignored);
   $('#ignoreBtn').textContent = ph.ignored ? 'Use photo' : 'Ignore photo';
-  if (!ph.done) { $('#stageMsg').textContent = 'Still identifying birds in this photo…'; $('#stageMsg').classList.remove('hidden'); $('#frame').classList.add('hidden'); renderInspector(); return; }
+  if (!ph.done) { $('#stageMsg').textContent = S.processing ? 'Still identifying birds in this photo…' : 'Not identified yet. Start identifying on the Details page.'; $('#stageMsg').classList.remove('hidden'); $('#frame').classList.add('hidden'); renderInspector(); return; }
   $('#stageMsg').classList.add('hidden'); $('#frame').classList.remove('hidden');
   const el = $('#photo'), src = img('preview', ph.id);
   if (!el.src.endsWith(src)) { el.onload = () => { aspect[ph.id] = el.naturalWidth / el.naturalHeight; fit(); }; el.src = src; }

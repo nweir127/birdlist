@@ -28,7 +28,9 @@ Use one outing at one place per import. On the home page, do any one of these:
 | Folder path | Paste a path such as `~/Pictures/Baylands 11-13-2025` into the box and click **Open**. Only photos directly in that folder are used, not subfolders. | The folder's name |
 | Google Photos | In Google Photos, open the album, choose **Share**, then **Create link**. Paste the link (`https://photos.app.goo.gl/…`) and click **Open**. | The album's title |
 
-Accepted files are JPEG, PNG and TIFF. Hidden files and videos are skipped.
+Accepted files are JPEG, PNG, TIFF and HEIC (iPhone). Hidden files and videos are skipped. A file that can't be
+opened is left out, and Details lists it. Two files with the same name (for example in different subfolders of a
+zip) are both kept.
 
 Drag and drop, the pickers and zips copy the photos into the app's own folder. A pasted folder path does not copy
 anything: the app reads the photos where they are. A Google Photos album is downloaded in full, with a progress line
@@ -58,8 +60,9 @@ considers.
   3. If any photo has GPS, its coordinates replace the looked-up latitude and longitude. The name and codes still come
      from the lookup.
 - **Check it on a map** opens the coordinates on OpenStreetMap. Fix the latitude and longitude if they are wrong.
-- If the lookup finds nothing, the app falls back to San Francisco (37.77, -122.42) so that it can still produce a
-  species list. If your outing wasn't there, correct the coordinates and re-identify (below).
+- If nothing is found, or the name says nothing about the place (such as "Outing" plus a date, or "Photos"), the
+  location is left empty and identifying waits. Details says so: enter the latitude and longitude, then click
+  **Start identifying birds**. Detection needs the location first, because it decides which species are likely.
 - State and country use short codes, for example `CA` and `US`. eBird needs a **two-letter** country code; common
   three-letter codes such as `USA`, `GBR` or `CAN` are converted for you.
 
@@ -275,7 +278,7 @@ download button stays disabled until they are filled in:
 - duration, unless the protocol is Incidental;
 - number of observers;
 - date and start time, which come from the photos' timestamps (corrected in Details if the camera clock was off). If
-  none of the photos has a timestamp, the app has no way to enter one yet, and the checklist cannot be downloaded;
+  none of the photos has a timestamp, enter the date and start time in Details yourself, and set the duration;
 - state and country codes, with a two-letter country code.
 
 Warnings also appear if birds are still marked unsure (they are not counted until confirmed) or if photos are still
@@ -378,7 +381,9 @@ around the birds by hand. If the photo itself doesn't display, it couldn't be re
 
 **The outing seems stuck on "Identifying 0 of N".**
 The models may still be loading after the app was started, which can take a minute or two (much longer on the very
-first run). If it never moves, the person running the app should check the [runbook](runbook.md#common-problems).
+first run). If identifying stops instead, the top bar says "Stopped at X of N" and Details shows why (often no
+internet connection for the species list) with a **Resume identifying birds** button. It carries on from the first
+unfinished photo. If the app was shut down mid-run, it resumes by itself when started again.
 
 **eBird says the file has an error.**
 See [eBird import errors](runbook.md#ebird-import-errors) in the runbook.

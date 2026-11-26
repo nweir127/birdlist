@@ -8,7 +8,7 @@ works inside, see [architecture](architecture.md).
 | | |
 |---|---|
 | OS | macOS on Apple Silicon is the tested setup. Linux and Intel Macs should work, on the CPU only. |
-| Accelerator | Apple GPU via PyTorch MPS if available, else CPU (`pipeline.py`: `DEVICE`). CUDA is not used even if present. |
+| Accelerator | NVIDIA GPU via CUDA, else Apple GPU via PyTorch MPS, else CPU (`pipeline.py`: `DEVICE`). |
 | Python | 3.12 (the existing `.venv` uses 3.12.11). |
 | Disk | About 2 GB for model weights, plus several GB for PyTorch and other packages. Outings need about 0.4 to 0.6 MB per photo for previews, plus the copied originals (see
 [Where data lives](#where-data-lives)). |
@@ -77,10 +77,10 @@ server.)
 - **Logs**: Uvicorn access logs and Python tracebacks go to the terminal. To keep them, redirect output, for example
   `.venv/bin/python server.py >> server.log 2>&1`.
 - **Stop**: Ctrl-C in the terminal, or `kill` the Python process (`lsof -ti :8765` finds it).
-- **Restart effects**: processing and re-identification run in background threads. Stopping the server mid-run
-  leaves that outing marked as busy (`processing: true` or a non-null `relabel` in its `state.json`), and nothing
-  resumes it on restart. See [Outing stuck after a restart](#outing-stuck-after-a-restart). Google Photos import
-  progress is held in memory and is lost on restart.
+- **Restart effects**: processing and re-identification run in background threads. If the server stops mid-run,
+  the outing is still marked busy (`processing: true` or a non-null `relabel` in its `state.json`), and the next
+  start resumes it: processing carries on from the first photo not yet `done`; re-identification starts again.
+  Google Photos import progress is held in memory and is lost on restart; paste the link again.
 
 There is no authentication. Do not expose the port beyond localhost.
 
@@ -194,21 +194,18 @@ The eBird taxonomy is downloaded at import time with no error handling. If the d
 page, the server exits with a traceback, or (worse) caches a bad `data/ebird_taxonomy.csv` that then fails to parse.
 Delete `data/ebird_taxonomy.csv` and start again with a working connection.
 
-### Outing stuck on "Identifying 0 of N"
+### Identifying stopped or never started
 
-If the models are ready and the count never moves, the processing thread died before the first photo. The most likely
-cause is the iNaturalist request failing (network error or rate limit), which is not caught. Check the terminal for a
-traceback. To retry, stop the server, then either create the outing again or set `"processing": false` in that
-outing's `state.json` and use **Re-identify** (it only re-identifies photos that already have boxes, so photos never
-processed stay empty). Recreating the outing is simpler.
+The top bar shows "Stopped at X of N" or "Waiting for a location", and Details explains:
 
-### Outing stuck after a restart
+- **Identifying stopped: …** The processing thread hit an error, stored in `state.json` as `error`. The usual one is
+  the iNaturalist species-list request failing (no connection, rate limit). Fix the cause and click **Resume
+  identifying birds** (`POST /api/outings/{oid}/process`); photos already done are kept.
+- **Waiting for a location.** The outing name gave no place (no match, or a generic name such as "Outing 11/25/2026")
+  and the photos have no GPS. Enter latitude and longitude, then **Start identifying birds**.
 
-If the server stopped during processing, `state.json` still has `"processing": true` (or a `"relabel"` object), the
-progress bar never finishes, and **Re-identify** reports "This outing is still being processed". Photos with
-`"done": false` were never processed. Stop the server, set `"processing": false` and `"relabel": null` in
-`state.json`, and restart. Unprocessed photos remain without boxes; recreate the outing from the same photos if you
-need them.
+A server stop mid-run needs nothing: the outing resumes on the next start (see Restart effects above). A photo that
+itself failed (corrupt file) is marked `done` with an `error` and no boxes; it is not retried.
 
 ### Originals moved after import
 
@@ -235,12 +232,11 @@ Downloads land in `outings/_uploads/<job>/`; a failed import may leave a partial
 
 ### Upload fails
 
-- **HEIC photos**: the file pickers accept `.heic`, but Pillow cannot open HEIC without the `pillow-heif` plugin, which
-  is not installed or registered, so the upload fails with a server error. Convert to JPEG first.
-- **One unreadable file** in a folder or zip fails the whole import, because every file's metadata is read when the
-  outing is created.
-- **Duplicate file names**: uploads and zips are flattened into one folder, so two files with the same name in
-  different subfolders overwrite each other.
+- **Some files left out**: files that can't be opened as images are skipped at import and listed on Details
+  (`state.skipped`). If none can be opened, the import fails with HTTP 400 naming the first few.
+- **HEIC** needs `pillow-heif` (in `requirements.txt`). On an older install, run
+  `.venv/bin/pip install -r requirements.txt` again.
+- **Duplicate file names** in uploads, zips and albums are kept as `name-2.jpg`, `name-3.jpg`, …
 
 ### eBird import errors
 
@@ -249,7 +245,7 @@ Downloads land in `outings/_uploads/<job>/`; a failed import may leave a partial
 | Missing effort distance | Traveling checklists need a distance. Add it on Send to eBird, or switch to Stationary. The server also refuses to export a Traveling checklist without one (HTTP 400). |
 | Invalid country | eBird wants a two-letter ISO code (`US`, not `USA`). The app converts common three-letter codes and blocks the download otherwise. Fix it in Details. |
 | Invalid state/province | Use eBird's subnational code without the country prefix (`CA` for California). It comes from the OpenStreetMap lookup and may need correcting outside the US. |
-| Missing date or time | The photos had no EXIF timestamps. See the note in the [user guide](usage.md#required-fields). |
+| Missing date or time | The photos had no EXIF timestamps. Enter the date and start time in Details; see the [user guide](usage.md#required-fields). |
 | Species not recognised | The taxonomy file is older than eBird's current one. Delete `data/ebird_taxonomy.csv` and restart. |
 | Wrong file format | Choose **eBird Record Format (Extended)** on the import page. The file has no header row, by design. |
 

@@ -41,15 +41,21 @@ Design choices that shape the code:
 For each file (sorted by name): read EXIF `DateTimeOriginal` (or `DateTime`), GPS, and camera model (tag 272). Photo
 ids are `p0000`, `p0001`, …. The outing's place comes from `guess_place(name)`:
 
-1. Strip dates matching `\d{1,2}[-_./]\d{1,2}[-_./]\d{2,4}` from the name.
+1. Strip dates matching `\d{1,2}[-_./]\d{1,2}[-_./]\d{2,4}` from the name. If what's left is empty or generic
+   (`GENERIC`: "Outing", "Photos", "IMG", "Downloads", "Google Photos album" and similar), stop: no place.
 2. `past_place`: newest earlier outing whose name's or location's first word equals the query's first word
    (case-insensitive) and that has coordinates; reuse its location, coordinates, state and country.
 3. Else Nominatim search (limit 1, 15 s timeout). State is the suffix of `ISO3166-2-lvl4` (e.g. `US-CA` → `CA`),
    country is `country_code` upper-cased. On any failure the coordinates are `None`.
 4. The first photo with GPS overrides latitude and longitude.
 
+Files Pillow can't open (`UnidentifiedImageError`, `OSError`) are skipped into `state.skipped`; if none open, the
+import fails with 400. HEIC opens through `pillow-heif`, registered in `pipeline.py`. Uploaded, zipped and album files
+are written through `unique()`, so repeated names become `name-2.ext`, `name-3.ext`.
+
 The camera's stored clock offset is applied from `data/cameras.json`. Defaults: protocol Traveling, 1 observer,
-complete false. Processing starts in a thread.
+complete false. If the outing has coordinates, processing starts in a thread; otherwise `needs_place` is set and it
+waits for `POST /process`.
 
 ### 2. Species list (`regional_species`)
 
@@ -59,15 +65,17 @@ complete false. Processing starts in a thread.
 - Each taxon is matched to the eBird taxonomy by scientific name; unmatched taxa are dropped. The iNat observation
   count is kept as `count` and used as a prior.
 - Cached as `data/inat_{lat:.2f}_{lng:.2f}_{radius}_{month}.json`.
-- If the outing has no coordinates, processing first sets them to 37.77, -122.42 (San Francisco) and saves that into
-  `meta`.
+- Processing never runs without coordinates (see Import). A failed request raises, which stops processing with
+  `state.error` set (below).
 
 The eBird taxonomy is `api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv&cat=species` (species category only), cached at
 `data/ebird_taxonomy.csv` and loaded at server start into `TAX` (by scientific name) and `TAX_BY_CODE`.
 
 ### 3. Per-photo processing (`process`)
 
-For each photo in order:
+`process` wraps `_process` so that it always ends with `processing = false`, storing any exception in
+`state.error`. For each photo in order (photos already `done` from an earlier run are skipped, apart from computing
+their stop embedding from the preview):
 
 1. Load with EXIF orientation applied, convert to RGB.
 2. Save `preview/<id>.jpg` (2400 px, quality 85) and `thumb/<id>.jpg` (320 px, quality 75).
@@ -77,7 +85,10 @@ For each photo in order:
    with no boxes.
 6. Merge `dets`, `done`, `error` into the current `state.json` (so user edits to other photos survive).
 
-After the last photo: `processing = false` and `auto_breaks = stop_breaks(times, embeddings)`.
+After the loop: `auto_breaks = stop_breaks(times, embeddings)` and `processing = false`.
+
+At server start, `resume_stuck()` restarts processing for any outing still marked `processing`, and re-identification
+for any with a non-null `relabel`, since those were cut off by a stop.
 
 ### Detection (`Models.detect`)
 
@@ -145,6 +156,9 @@ One file per outing, `outings/<id>/state.json`.
 | `species_at` | [lat, lng] | server | Location the species list was built for; the client compares it with `meta` to offer re-identification |
 | `processing` | bool | server | First pass running |
 | `relabel` | object or null | server | `{done, total}` while re-identifying |
+| `error` | string or null | server | Why processing last stopped; cleared by `POST /process` |
+| `needs_place` | bool | server | No coordinates at import, so processing waits for them |
+| `skipped` | array | server | `{name, reason}` for files that couldn't be opened at import |
 | `auto_breaks` | bool[] or null | server | Per photo, whether it starts a new stop |
 | `breaks` | object | client | `photo id → bool`, user override of `auto_breaks` (true = split before this photo, false = join) |
 | `counts` | object | client | `code → number`, counts typed by the user or accepted from a suggestion |
@@ -164,7 +178,8 @@ referenced, where `band` is the banding code and `cls` is `once`, `territory` or
 | `location`, `lat`, `lng`, `state`, `country` | Place; codes as eBird expects (`CA`, `US`) |
 | `camera` | EXIF model, or `unknown` |
 | `clock_offset_min` | Minutes added to every photo time; mirrored into `data/cameras.json` on every save of `meta` |
-| `first`, `last` | Earliest and latest raw EXIF times (ISO, no time zone) |
+| `first`, `last` | Earliest and latest raw EXIF times (ISO, no time zone). If the photos have none, the start time typed in Details is stored in both, less `clock_offset_min` |
+| `time_manual` | True when `first` was typed in rather than read from photos |
 | `duration` | Minutes; set by the client (defaults to `last − first`, minimum 1) |
 | `protocol` | `Traveling`, `Stationary` or `Incidental` |
 | `observers` | Number |
@@ -265,6 +280,7 @@ All routes are in `server.py`. Bodies are JSON unless marked form.
 | GET | `/api/outings/{oid}` | Full state plus `names` |
 | PUT | `/api/outings/{oid}` | Save user-editable fields (see above); also updates `data/cameras.json` when `meta` is sent |
 | GET | `/api/outings/{oid}/img/{kind}/{pid}.jpg` | `kind` is `preview` or `thumb`; cached for a day |
+| POST | `/api/outings/{oid}/process` | Start or resume processing (photos not yet `done`). 409 if busy, 400 if no coordinates |
 | POST | `/api/outings/{oid}/relabel` | Start re-identification. 409 if busy, 400 if no coordinates |
 | POST | `/api/outings/{oid}/classify` | `{pid, box: {x, y, w, h}}` → `{guesses, names}` for a drawn box. Blocks until models load |
 | GET | `/api/species?q=&oid=&limit=12` | Taxonomy search: substring of common or scientific name, exact banding code or species code. Regional species first, then prefix matches. Each result has `local` |
@@ -317,14 +333,8 @@ Grounded in the current code:
   is written empty. Exporting it would document counts for eBird reviewers.
 - **Species-level taxonomy only** (`cat=species`): no "sp.", slash, hybrid or subspecies entries.
 - **One location per outing**, one species list for all photos. Per-photo GPS is read but only the first is used.
-- **No HEIC support** although `.heic` is accepted by the upload filters; it would need `pillow-heif`.
-- **Fragile imports**: one unreadable file fails the whole upload; files with the same name in different
-  subfolders overwrite each other; `from-path` doesn't recurse.
-- **No resume.** A server stop during processing leaves `processing: true` and unprocessed photos; there is no retry
-  for failed photos and no recovery if the iNaturalist request fails.
-- **No time entry when photos lack EXIF times**: the Details screen can only shift an existing time, so such outings
-  cannot be exported.
-- **CUDA is not used**; only MPS or CPU.
+- **`from-path` doesn't recurse** into subfolders.
+- **Failed photos aren't retried**: a photo whose processing raised is `done` with an `error`; resume skips it.
 - **Concurrency**: `write_state` is locked, but read-modify-write sequences are not, so a save that lands while a
   background thread is merging a photo can be lost (small window).
 - **No outing management**: no delete, rename or move in the UI or API.

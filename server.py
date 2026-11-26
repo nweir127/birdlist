@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 import pipeline as P
 
@@ -78,6 +78,11 @@ def cameras():
 
 # ---------- location ----------
 
+# Names that say nothing about where, like the "Outing 11/25/2026" given to loose photos.
+GENERIC = re.compile(r"^(outing|photos?|pictures?|pics|images?|birds?|birding|untitled( folder)?|new folder|"
+                     r"img|dscf?|dcim|camera|export(ed)?|downloads?|google photos album)\b", re.I)
+
+
 def past_place(q):
     """A location from an earlier outing whose name starts the same way, e.g. "Bedwell" -> Bedwell Bayfront Park.
     Earlier outings' locations have usually been checked, which a geocoder lookup of one word hasn't."""
@@ -88,13 +93,16 @@ def past_place(q):
             continue
         s = json.loads(f.read_text())
         m = s["meta"]
-        if m.get("lat") is not None and word in (s["name"].split()[0].lower(), m["location"].split()[0].lower()):
+        first = lambda t: (t.split() or [""])[0].lower()
+        if m.get("lat") is not None and word in (first(s["name"]), first(m["location"])):
             return dict(name=m["location"], lat=m["lat"], lng=m["lng"], state=m["state"], country=m["country"])
     return None
 
 
 def guess_place(name):
     q = re.sub(r"\b\d{1,2}[-_./]\d{1,2}[-_./]\d{2,4}\b", "", name).strip(" -_")
+    if not q or GENERIC.match(q):
+        return dict(name="" if not q or q.lower().startswith("outing") else q, lat=None, lng=None, state="", country="")
     if hit := past_place(q):
         return hit
     try:
@@ -113,23 +121,42 @@ def guess_place(name):
 # ---------- processing ----------
 
 def process(oid):
+    """Find and identify the birds in every photo not done yet, so it can pick up where a stopped run left off.
+    Whatever goes wrong, the outing ends up not processing, with the reason in state["error"]."""
+    try:
+        _process(oid)
+    except Exception as e:
+        cur = read_state(oid)
+        cur["error"] = str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"
+        write_state(oid, cur)
+    finally:
+        cur = read_state(oid)
+        cur["processing"] = False
+        write_state(oid, cur)
+
+
+def _process(oid):
     d = odir(oid)
     state = read_state(oid)
     models_ready.wait()
     meta = state["meta"]
-    month = None
-    for ph in state["photos"]:
-        if ph.get("time"):
-            month = int(ph["time"][5:7])
-            break
-    if meta["lat"] is None:
-        meta["lat"], meta["lng"] = 37.77, -122.42  # fallback so we still get a list
-    species = P.regional_species(meta["lat"], meta["lng"], month=month)
-    state["species"] = {s["code"]: s for s in species}
-    state["species_at"] = [meta["lat"], meta["lng"]]
-    write_state(oid, state)
+    month = next((int(p["time"][5:7]) for p in state["photos"] if p.get("time")), None)
+    try:
+        species = P.regional_species(meta["lat"], meta["lng"], month=month)
+    except Exception as e:
+        raise RuntimeError(f"Couldn't get the species list from iNaturalist ({type(e).__name__}). "
+                           "Check the internet connection and resume.") from e
+    cur = read_state(oid)
+    cur["species"] = {s["code"]: s for s in species}
+    cur["species_at"] = [meta["lat"], meta["lng"]]
+    write_state(oid, cur)
     frames = [None] * len(state["photos"])
     for i, ph in enumerate(state["photos"]):
+        if ph["done"]:  # from an earlier run; its embedding is only needed for the stops
+            f = d / "preview" / f"{ph['id']}.jpg"
+            if f.exists():
+                frames[i] = models.frame_embedding(Image.open(f).convert("RGB"))
+            continue
         src = Path(ph["src"])
         try:
             img, _, _ = P.load(src)
@@ -150,10 +177,28 @@ def process(oid):
             ph["done"] = True
         cur = read_state(oid)  # merge: user may have edited earlier photos meanwhile
         cur["photos"][i].update({k: ph[k] for k in ("dets", "done", "error") if k in ph})
-        if i == len(state["photos"]) - 1:
-            cur["processing"] = False
-            cur["auto_breaks"] = P.stop_breaks([p["time"] for p in cur["photos"]], frames)
         write_state(oid, cur)
+    cur = read_state(oid)
+    cur["auto_breaks"] = P.stop_breaks([p["time"] for p in cur["photos"]], frames)
+    cur["processing"] = False
+    write_state(oid, cur)
+
+
+def start_processing(oid):
+    threading.Thread(target=process, args=(oid,), daemon=True).start()
+
+
+def resume_stuck():
+    """An outing still marked busy when the server starts was cut off by a restart: carry on with it."""
+    for d in OUTINGS.iterdir():
+        f = d / "state.json"
+        if not f.exists():
+            continue
+        s = json.loads(f.read_text())
+        if s.get("processing"):
+            start_processing(s["id"])
+        elif s.get("relabel"):
+            threading.Thread(target=relabel, args=(s["id"],), daemon=True).start()
 
 
 def load_photo(oid, ph):
@@ -167,14 +212,22 @@ def new_outing(name, files):
     d = OUTINGS / oid
     for sub in ("preview", "thumb"):
         (d / sub).mkdir(parents=True)
-    photos, model = [], None
+    photos, model, skipped = [], None, []
     for f in sorted(files, key=lambda p: p.name):
-        img = Image.open(f)
+        try:
+            img = Image.open(f)
+        except (UnidentifiedImageError, OSError) as e:
+            skipped.append(dict(name=f.name, reason=str(e) or type(e).__name__))
+            continue
         t = P.exif_time(img)
         gps = P.exif_gps(img)
         model = model or img.getexif().get(272)
         photos.append(dict(id=f"p{len(photos):04d}", name=f.name, src=str(f),
                            time=t.isoformat() if t else None, gps=gps, dets=[], done=False))
+    if not photos:
+        shutil.rmtree(d)
+        raise HTTPException(400, "None of those files could be opened as photos: "
+                                 + "; ".join(f"{s['name']} ({s['reason']})" for s in skipped[:5]))
     place = guess_place(name)
     gps = next((p["gps"] for p in photos if p["gps"]), None)
     if gps:
@@ -187,11 +240,21 @@ def new_outing(name, files):
                 first=min(times) if times else None, last=max(times) if times else None,
                 protocol="Traveling", observers=1, distance_mi="", complete=False, comments="")
     state = dict(id=oid, name=name, meta=meta, photos=photos, species={}, counts={},
-                 extra=[], stars={}, breaks={}, summable={}, via={}, auto_breaks=None,
-                 processing=True, created=time.time())
+                 extra=[], stars={}, breaks={}, summable={}, via={}, auto_breaks=None, skipped=skipped,
+                 processing=place["lat"] is not None, needs_place=place["lat"] is None, created=time.time())
     (d / "state.json").write_text(json.dumps(state))
-    threading.Thread(target=process, args=(oid,), daemon=True).start()
+    if state["processing"]:  # without a location there's no species list; wait for one on the Details page
+        start_processing(oid)
     return oid
+
+
+def unique(dest, name):
+    """A path in dest for this file name that doesn't overwrite an earlier file of the same name."""
+    target, k = dest / Path(name).name, 2
+    while target.exists():
+        target = dest / f"{Path(name).stem}-{k}{Path(name).suffix}"
+        k += 1
+    return target
 
 
 # ---------- API ----------
@@ -249,9 +312,10 @@ def import_album(job, url):
             with httpx.stream("GET", src, follow_redirects=True, timeout=120) as r:
                 r.raise_for_status()
                 fname = re.search(r'filename="([^"]+)"', r.headers.get("content-disposition", ""))
-                target = dest / Path(fname.group(1) if fname else f"{key}.jpg").name
-                if target.exists():  # two photos with one name: keep both
-                    target = target.with_stem(f"{target.stem}-{key[-6:]}")
+                name = Path(fname.group(1) if fname else f"{key}.jpg").name
+                with lock:  # downloads run in parallel; claim the name before another thread does
+                    target = unique(dest, name)
+                    target.touch()
                 with open(target, "wb") as out:
                     for chunk in r.iter_bytes(1 << 20):
                         out.write(chunk)
@@ -303,8 +367,7 @@ async def upload(name: str = Form(...), files: list[UploadFile] = File(...)):
     dest.mkdir(parents=True)
     saved = []
     for uf in files:
-        fname = Path(uf.filename).name
-        target = dest / fname
+        target = unique(dest, uf.filename)
         with open(target, "wb") as out:
             shutil.copyfileobj(uf.file, out)
         if target.suffix.lower() == ".zip":
@@ -312,8 +375,9 @@ async def upload(name: str = Form(...), files: list[UploadFile] = File(...)):
                 for m in z.infolist():
                     mp = Path(m.filename)
                     if mp.suffix.lower() in EXTS and not mp.name.startswith(".") and "__MACOSX" not in mp.parts:
-                        (dest / mp.name).write_bytes(z.read(m))
-                        saved.append(dest / mp.name)
+                        t = unique(dest, mp.name)
+                        t.write_bytes(z.read(m))
+                        saved.append(t)
             target.unlink()
             if name.lower().endswith(".zip"):
                 name = name[:-4]
@@ -415,6 +479,20 @@ def _relabel_photos(oid, todo, species):
         write_state(oid, cur)
 
 
+@app.post("/api/outings/{oid}/process")
+def resume_processing(oid: str):
+    """Start (no location at import) or resume (stopped by an error or a restart) finding and identifying birds."""
+    s = read_state(oid)
+    if s.get("processing") or s.get("relabel"):
+        raise HTTPException(409, "This outing is already being processed")
+    if s["meta"]["lat"] is None:
+        raise HTTPException(400, "Set a latitude and longitude first")
+    s.update(processing=True, needs_place=False, error=None)
+    write_state(oid, s)
+    start_processing(oid)
+    return dict(ok=True)
+
+
 @app.post("/api/outings/{oid}/relabel")
 def start_relabel(oid: str):
     s = read_state(oid)
@@ -494,7 +572,7 @@ def export_csv(oid: str, min_det: float = 0.3):
         raise HTTPException(400, "eBird needs a distance for a Traveling checklist. Add it on the Send to eBird page.")
     final, counts = export_counts(state, min_det)
     start = datetime.fromisoformat(m["first"]) + timedelta(minutes=m["clock_offset_min"]) if m["first"] else None
-    dur = round((datetime.fromisoformat(m["last"]) - datetime.fromisoformat(m["first"])).total_seconds() / 60) if m["first"] else ""
+    dur = round((datetime.fromisoformat(m["last"]) - datetime.fromisoformat(m["first"])).total_seconds() / 60) if m["first"] and m.get("last") else ""
     rows = []
     for code, n in sorted(counts.items(), key=lambda kv: float(TAX_BY_CODE[kv[0]]["TAXON_ORDER"])):
         r = TAX_BY_CODE[code]
@@ -537,4 +615,5 @@ def export_photos(oid: str, min_det: float = 0.3):
 
 if __name__ == "__main__":
     import uvicorn
+    resume_stuck()
     uvicorn.run(app, host="127.0.0.1", port=8765)
