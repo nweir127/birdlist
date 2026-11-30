@@ -64,8 +64,26 @@ def taxonomy():
         DATA.mkdir(exist_ok=True)
         r = httpx.get("https://api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv&cat=species", timeout=60)
         path.write_bytes(r.content)
+        (DATA / "ebird_taxonomy.version").write_text(next(v for v, latest in _taxonomy_versions() if latest))
     with open(path) as f:
         return {row["SCIENTIFIC_NAME"]: row for row in csv.DictReader(f)}
+
+
+def _taxonomy_versions():
+    """[(version string, is_latest)] from eBird, e.g. ("2026", True), ("2021.01", False)."""
+    r = httpx.get("https://api.ebird.org/v2/ref/taxonomy/versions", timeout=60)
+    return [(f"{v['authorityVer']:g}" if v["authorityVer"] % 1 == 0 else f"{v['authorityVer']:.2f}", v["latest"])
+            for v in r.json()]
+
+
+def taxonomy_version():
+    """(version, inferred): from data/ebird_taxonomy.version, else the latest version not newer than the CSV's mtime."""
+    vf = DATA / "ebird_taxonomy.version"
+    if vf.exists():
+        return vf.read_text().strip(), False
+    year = datetime.fromtimestamp((DATA / "ebird_taxonomy.csv").stat().st_mtime).year
+    versions = [v for v, _ in _taxonomy_versions()]
+    return max((v for v in versions if int(float(v)) <= year), key=float, default=min(versions, key=float)), True
 
 
 def regional_species(lat, lng, month=None, radius_km=30):

@@ -10,3 +10,4 @@ __pycache__/
 *.pt
 *.log
 .DS_Store
+data/ebird_taxonomy.version
