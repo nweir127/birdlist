@@ -207,7 +207,7 @@ def load_photo(oid, ph):
     return P.load(src if src.exists() else odir(oid) / "preview" / f"{ph['id']}.jpg")
 
 
-def new_outing(name, files):
+def new_outing(name, files, album_url=None, items_by_file=None):
     oid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     d = OUTINGS / oid
     for sub in ("preview", "thumb"):
@@ -222,8 +222,11 @@ def new_outing(name, files):
         t = P.exif_time(img)
         gps = P.exif_gps(img)
         model = model or img.getexif().get(272)
-        photos.append(dict(id=f"p{len(photos):04d}", name=f.name, src=str(f),
-                           time=t.isoformat() if t else None, gps=gps, dets=[], done=False))
+        ph = dict(id=f"p{len(photos):04d}", name=f.name, src=str(f),
+                  time=t.isoformat() if t else None, gps=gps, dets=[], done=False)
+        if it := (items_by_file or {}).get(f.name):  # Google Photos identity, for downstream tools
+            ph.update(media_key=it["media_key"], base_url=it["base_url"], album_w=it["width"], album_h=it["height"])
+        photos.append(ph)
     if not photos:
         shutil.rmtree(d)
         raise HTTPException(400, "None of those files could be opened as photos: "
@@ -240,7 +243,7 @@ def new_outing(name, files):
                 first=min(times) if times else None, last=max(times) if times else None,
                 protocol="Traveling", observers=1, distance_mi="", complete=False, comments="")
     state = dict(id=oid, name=name, meta=meta, photos=photos, species={}, counts={},
-                 extra=[], stars={}, breaks={}, summable={}, via={}, auto_breaks=None, skipped=skipped,
+                 extra=[], stars={}, breaks={}, summable={}, via={}, auto_breaks=None, skipped=skipped, album_url=album_url,
                  processing=place["lat"] is not None, needs_place=place["lat"] is None, created=time.time())
     (d / "state.json").write_text(json.dumps(state))
     if state["processing"]:  # without a location there's no species list; wait for one on the Details page
@@ -286,14 +289,14 @@ imports = {}  # job id -> progress, shown on the home page while originals downl
 
 
 def album_items(url):
-    """(title, [(download url, filename hint)]) for a public Google Photos share link. Reads the item list the
+    """(title, [AlbumItem dict: media_key, base_url, width, height]) for a public Google Photos share link. Reads the item list the
     album page embeds; '=d' on a photo URL serves the original file with its EXIF."""
     page = httpx.get(url, follow_redirects=True, timeout=30, headers={"User-Agent": "Mozilla/5.0"}).text
     m = re.search(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel", page, re.S)
     if not m:
         raise ValueError("That link didn't open a shared album. In Google Photos, use Share → Create link.")
     data = json.loads(m.group(1))
-    items = [(it[1][0] + "=d", it[0]) for it in data[1]]
+    items = [dict(media_key=it[0], base_url=it[1][0], width=it[1][1], height=it[1][2]) for it in data[1]]
     if not items:
         raise ValueError("That album has no photos.")
     return (data[3][1] if len(data) > 3 else None) or "Google Photos album", items
@@ -305,10 +308,10 @@ def import_album(job, url):
         imports[job].update(total=len(items), name=title)
         dest = OUTINGS / "_uploads" / job
         dest.mkdir(parents=True)
-        saved = []
+        saved, items_by_file = [], {}
 
         def fetch(item):
-            src, key = item
+            src, key = item["base_url"] + "=d", item["media_key"]
             with httpx.stream("GET", src, follow_redirects=True, timeout=120) as r:
                 r.raise_for_status()
                 fname = re.search(r'filename="([^"]+)"', r.headers.get("content-disposition", ""))
@@ -316,6 +319,7 @@ def import_album(job, url):
                 with lock:  # downloads run in parallel; claim the name before another thread does
                     target = unique(dest, name)
                     target.touch()
+                    items_by_file[target.name] = item
                 with open(target, "wb") as out:
                     for chunk in r.iter_bytes(1 << 20):
                         out.write(chunk)
@@ -327,7 +331,7 @@ def import_album(job, url):
             saved = [t for t in pool.map(fetch, items) if t.suffix.lower() in EXTS]
         if not saved:
             raise ValueError("No photos in that album (videos are skipped).")
-        imports[job]["id"] = new_outing(title, saved)
+        imports[job]["id"] = new_outing(title, saved, album_url=url, items_by_file=items_by_file)
     except Exception as e:
         imports[job]["error"] = str(e)
 
