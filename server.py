@@ -17,6 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image, UnidentifiedImageError
 
+import export
 import pipeline as P
 
 HERE = Path(__file__).parent
@@ -588,6 +589,7 @@ def export_csv(oid: str, min_det: float = 0.3):
                      m["distance_mi"] if m["protocol"] == "Traveling" else "", "", m["comments"]])
     s = io.StringIO()
     csv.writer(s).writerows(rows)
+    export.write(state, odir(oid), counts)
     return Response(s.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{safe_name(state)} ebird.csv"'})
 
@@ -601,15 +603,7 @@ def export_photos(oid: str, min_det: float = 0.3):
     out = odir(oid) / "photos.zip"
     with zipfile.ZipFile(out, "w") as z:  # stored, not deflated: JPEGs don't compress
         src = {p["id"]: p["src"] for p in state["photos"]}
-        best = {}  # fallback when the user hasn't starred any photo of a species
-        for ph in state["photos"]:
-            for d in [] if ph.get("ignored") else ph["dets"]:
-                if d.get("code") in counts:
-                    score = d["w"] * d["h"] * (1 if d["user"] else d["guesses"][0]["p"] if d.get("guesses") else 0)
-                    if score > best.get(d["code"], (-1, None))[0]:
-                        best[d["code"]] = (score, ph["id"])
-        for code in counts:
-            pids = state.get("final", {}).get(code, {}).get("photos") or state["stars"].get(code, [best[code][1]] if code in best else [])
+        for code, (pids, _) in export.photo_picks(state, counts).items():
             name = re.sub(r"[^\w' -]", "", TAX_BY_CODE[code]["COMMON_NAME"])
             for pid in pids:
                 orig = Path(src[pid])  # originals moved since import: the 2400px copy still works for eBird

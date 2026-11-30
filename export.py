@@ -1,0 +1,74 @@
+"""export.json: the versioned contract Birdbook reads. Pure functions; must not import server."""
+import hashlib
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from PIL import Image
+
+import pipeline as P
+
+
+def photo_picks(state, counts):
+    """code -> (photo ids for eBird, reconstructed). final.photos, else stars, else best box by area x confidence."""
+    best = {}
+    for ph in state["photos"]:
+        for d in [] if ph.get("ignored") else ph["dets"]:
+            if d.get("code") in counts:
+                score = d["w"] * d["h"] * (1 if d["user"] else d["guesses"][0]["p"] if d.get("guesses") else 0)
+                if score > best.get(d["code"], (-1, None))[0]:
+                    best[d["code"]] = (score, ph["id"])
+    final = state.get("final") or {}
+    picks = {}
+    for code in counts:
+        chosen = final.get(code, {}).get("photos")
+        picks[code] = (chosen, False) if chosen else (
+            state.get("stars", {}).get(code) or ([best[code][1]] if code in best else []), True)
+    return picks
+
+
+def tz_name(lat, lng):
+    if lat is None or lng is None:
+        return None
+    from timezonefinder import TimezoneFinder
+    return TimezoneFinder().timezone_at(lat=float(lat), lng=float(lng))
+
+
+def build(state, outing_dir, counts):
+    outing_dir = Path(outing_dir)
+    m = state["meta"]
+    tz = tz_name(m.get("lat"), m.get("lng"))
+    shift = timedelta(minutes=m.get("clock_offset_min") or 0)
+    photos = []
+    for ph in state["photos"]:
+        f = Path(ph["src"])
+        if not f.exists():
+            f = outing_dir / "preview" / f"{ph['id']}.jpg"
+        with Image.open(f) as im:
+            w, h = im.size
+        t = datetime.fromisoformat(ph["time"]) + shift if ph.get("time") else None
+        if t and tz:
+            t = t.replace(tzinfo=ZoneInfo(tz))
+        birds = [dict(box=[d["x"], d["y"], d["w"], d["h"]], code=d["code"],
+                      p=1.0 if d["user"] else d["guesses"][0]["p"] if d.get("guesses") else 0.0, user=bool(d["user"]))
+                 for d in ph["dets"] if d.get("code")]
+        photos.append(dict(id=ph["id"], name=ph["name"], time=t.isoformat() if t else None,
+                           media_key=ph.get("media_key"), base_url=ph.get("base_url"),
+                           album_w=ph.get("album_w"), album_h=ph.get("album_h"),
+                           file=str(f), file_w=w, file_h=h, sha1=hashlib.sha1(f.read_bytes()).hexdigest(),
+                           ignored=bool(ph.get("ignored")), birds=birds))
+    version, inferred = P.taxonomy_version()
+    picks = photo_picks(state, counts)
+    return dict(schema=1, outing_id=state["id"], name=state["name"], album_url=state.get("album_url"),
+                location=m.get("location"), lat=m.get("lat"), lng=m.get("lng"), tz=tz,
+                taxonomy=dict(version=version, inferred=inferred),
+                checklist={c: dict(count=n, ebird_photos=picks[c][0], picks_reconstructed=picks[c][1])
+                           for c, n in counts.items()},
+                photos=photos)
+
+
+def write(state, outing_dir, counts):
+    out = Path(outing_dir) / "export.json"
+    out.write_text(json.dumps(build(state, outing_dir, counts), indent=1))
+    return out
