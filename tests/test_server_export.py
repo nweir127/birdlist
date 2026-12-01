@@ -1,0 +1,53 @@
+import json
+import zipfile
+
+from PIL import Image
+
+import export
+import server
+
+
+def outing(tmp_path, monkeypatch, final, photos=(), stars=None):
+    monkeypatch.setattr(server, "OUTINGS", tmp_path)
+    (tmp_path / "o1").mkdir()
+    state = dict(id="o1", name="Walk", photos=list(photos), final=final, stars=stars or {},
+                 meta=dict(protocol="Stationary", first=None, last=None, clock_offset_min=0, location="L",
+                           lat=None, lng=None, state="CA", country="US", observers=1, complete=True,
+                           distance_mi=None, comments=""))
+    (tmp_path / "o1" / "state.json").write_text(json.dumps(state))
+
+
+def test_csv_served_when_export_write_fails(monkeypatch, tmp_path, caplog):
+    code = next(iter(server.TAX_BY_CODE))
+    outing(tmp_path, monkeypatch, {code: dict(n=2, comment="")})
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(export, "write", boom)
+    r = server.export_csv("o1")
+    assert r.status_code == 200 and server.TAX_BY_CODE[code]["COMMON_NAME"] in r.body.decode()
+    assert "disk full" in caplog.text
+
+
+def test_zip_respects_removed_photos(monkeypatch, tmp_path):
+    """final.photos == [] (owner removed every photo) sends no photo, even with a detection box and a star."""
+    code = next(iter(server.TAX_BY_CODE))
+    src = tmp_path / "a.jpg"
+    Image.new("RGB", (8, 8)).save(src)
+    det = dict(x=0, y=0, w=4, h=4, code=code, user=True)
+    outing(tmp_path, monkeypatch, {code: dict(n=1, comment="", photos=[])},
+           photos=[dict(id="p1", name="a.jpg", src=str(src), dets=[det])], stars={code: ["p1"]})
+    server.export_photos("o1")
+    assert zipfile.ZipFile(tmp_path / "o1" / "photos.zip").namelist() == []
+
+
+def test_zip_respects_empty_stars(monkeypatch, tmp_path):
+    code = next(iter(server.TAX_BY_CODE))
+    src = tmp_path / "a.jpg"
+    Image.new("RGB", (8, 8)).save(src)
+    det = dict(x=0, y=0, w=4, h=4, code=code, user=True)
+    outing(tmp_path, monkeypatch, {code: dict(n=1, comment="")},
+           photos=[dict(id="p1", name="a.jpg", src=str(src), dets=[det])], stars={code: []})
+    server.export_photos("o1")
+    assert zipfile.ZipFile(tmp_path / "o1" / "photos.zip").namelist() == []

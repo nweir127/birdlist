@@ -11,7 +11,8 @@ import pipeline as P
 
 
 def photo_picks(state, counts):
-    """code -> (photo ids for eBird, reconstructed). final.photos, else stars, else best box by area x confidence."""
+    """code -> (photo ids for eBird, reconstructed). final.photos, else stars, else best box by area x confidence.
+    Key presence decides, not truthiness: an owner who removed every photo ([] in final or stars) gets none."""
     best = {}
     for ph in state["photos"]:
         for d in [] if ph.get("ignored") else ph["dets"]:
@@ -20,12 +21,29 @@ def photo_picks(state, counts):
                 if score > best.get(d["code"], (-1, None))[0]:
                     best[d["code"]] = (score, ph["id"])
     final = state.get("final") or {}
+    stars = state.get("stars") or {}
     picks = {}
     for code in counts:
-        chosen = final.get(code, {}).get("photos")
-        picks[code] = (chosen, False) if chosen else (
-            state.get("stars", {}).get(code) or ([best[code][1]] if code in best else []), True)
+        if "photos" in final.get(code, {}):
+            picks[code] = (final[code]["photos"], False)
+        elif code in stars:
+            picks[code] = (stars[code], True)
+        else:
+            picks[code] = ([best[code][1]] if code in best else [], True)
     return picks
+
+
+def file_facts(f, original):
+    """(w, h, has_gps) of a local file. w, h as displayed, after EXIF rotation (orientations 5-8 swap them).
+    has_gps: the original carried an EXIF GPS latitude; None when only the preview copy is left (unknown).
+    Coordinates themselves are never read out."""
+    with Image.open(f) as im:
+        w, h = im.size
+        ex = im.getexif()
+        if ex.get(274) in (5, 6, 7, 8):
+            w, h = h, w
+        has_gps = 2 in ex.get_ifd(0x8825) if original else None
+    return w, h, has_gps
 
 
 def tz_name(lat, lng):
@@ -43,10 +61,10 @@ def build(state, outing_dir, counts):
     photos = []
     for ph in state["photos"]:
         f = Path(ph["src"])
-        if not f.exists():
+        original = f.exists()
+        if not original:
             f = outing_dir / "preview" / f"{ph['id']}.jpg"
-        with Image.open(f) as im:
-            w, h = im.size
+        w, h, has_gps = file_facts(f, original)
         t = datetime.fromisoformat(ph["time"]) + shift if ph.get("time") else None
         if t and tz:
             t = t.replace(tzinfo=ZoneInfo(tz))
@@ -56,7 +74,7 @@ def build(state, outing_dir, counts):
         photos.append(dict(id=ph["id"], name=ph["name"], time=t.isoformat() if t else None,
                            media_key=ph.get("media_key"), base_url=ph.get("base_url"),
                            album_w=ph.get("album_w"), album_h=ph.get("album_h"),
-                           file=str(f), file_w=w, file_h=h, sha1=hashlib.sha1(f.read_bytes()).hexdigest(),
+                           file=str(f), file_w=w, file_h=h, has_gps=has_gps, sha1=hashlib.sha1(f.read_bytes()).hexdigest(),
                            ignored=bool(ph.get("ignored")), birds=birds))
     version, inferred = P.taxonomy_version()
     picks = photo_picks(state, counts)

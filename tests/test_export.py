@@ -1,8 +1,16 @@
 import hashlib
+import json
 
+import pytest
 from PIL import Image
 
 import export
+import pipeline
+
+
+@pytest.fixture(autouse=True)
+def no_taxonomy_io(monkeypatch):
+    monkeypatch.setattr(pipeline, "taxonomy_version", lambda: ("2026", False))
 
 KEYS = {"schema", "outing_id", "name", "album_url", "location", "lat", "lng", "tz", "taxonomy", "checklist", "photos"}
 
@@ -52,3 +60,53 @@ def test_schema_keys(tmp_path):
     out = export.write(state, od, {"cowscj1": 1})
     assert set(export.build(state, od, {"cowscj1": 1})) == KEYS
     assert out == od / "export.json" and out.exists()
+
+
+def test_picks_empty_final_photos_kept(tmp_path):
+    """An owner who removed every photo: final.photos == [] wins over stars and the best box."""
+    state, _, _ = make(tmp_path)
+    state["final"] = {"cowscj1": dict(n=1, photos=[])}
+    state["stars"] = {"cowscj1": ["p9"]}
+    assert export.photo_picks(state, {"cowscj1": 1}) == {"cowscj1": ([], False)}
+
+
+def test_picks_empty_stars_kept(tmp_path):
+    """stars[code] == [] wins over the best box when final has no photos key."""
+    state, _, _ = make(tmp_path)
+    state["final"] = {"cowscj1": dict(n=1)}
+    state["stars"] = {"cowscj1": []}
+    assert export.photo_picks(state, {"cowscj1": 1}) == {"cowscj1": ([], True)}
+    del state["stars"]["cowscj1"]
+    assert export.photo_picks(state, {"cowscj1": 1}) == {"cowscj1": (["p1"], True)}
+
+
+def _gps_jpeg(path, size=(40, 20), orientation=None, lat=True):
+    im = Image.new("RGB", size)
+    ex = Image.Exif()
+    if orientation:
+        ex[274] = orientation
+    if lat:
+        ex[0x8825] = {1: "N", 2: (37.0, 26.0, 0.0), 3: "W", 4: (122.0, 8.0, 0.0)}
+    im.save(path, exif=ex)
+    return path
+
+
+def test_has_gps_true_only_for_original_with_latitude(tmp_path):
+    state, od, src = make(tmp_path)
+    assert export.build(state, od, {"cowscj1": 1})["photos"][0]["has_gps"] is False
+    _gps_jpeg(src)
+    ph = export.build(state, od, {"cowscj1": 1})["photos"][0]
+    assert ph["has_gps"] is True
+    assert "37" not in json.dumps({k: v for k, v in ph.items() if k not in ("file", "sha1")})  # no coordinates
+
+
+def test_has_gps_unknown_when_original_missing(tmp_path):
+    state, od, _ = make(tmp_path, with_src=False)
+    assert export.build(state, od, {"cowscj1": 1})["photos"][0]["has_gps"] is None
+
+
+def test_file_size_after_exif_rotation(tmp_path):
+    state, od, src = make(tmp_path)
+    _gps_jpeg(src, size=(40, 20), orientation=6, lat=False)
+    ph = export.build(state, od, {"cowscj1": 1})["photos"][0]
+    assert (ph["file_w"], ph["file_h"]) == (20, 40)

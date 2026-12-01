@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+import logging
 import re
 import shutil
 import threading
@@ -21,6 +22,7 @@ import export
 import pipeline as P
 
 HERE = Path(__file__).parent
+log = logging.getLogger("birdlist")
 OUTINGS = HERE / "outings"
 CAMERAS = P.DATA / "cameras.json"
 EXTS = {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff"}
@@ -589,7 +591,10 @@ def export_csv(oid: str, min_det: float = 0.3):
                      m["distance_mi"] if m["protocol"] == "Traveling" else "", "", m["comments"]])
     s = io.StringIO()
     csv.writer(s).writerows(rows)
-    export.write(state, odir(oid), counts)
+    try:  # export.json is for Birdbook; never let it cost the user their eBird CSV
+        export.write(state, odir(oid), counts)
+    except Exception:
+        log.exception("export.json write failed for %s", oid)
     return Response(s.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{safe_name(state)} ebird.csv"'})
 

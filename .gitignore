@@ -11,3 +11,4 @@ __pycache__/
 *.log
 .DS_Store
 data/ebird_taxonomy.version
+data/ebird_taxonomy.version.inferred
