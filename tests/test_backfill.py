@@ -26,3 +26,18 @@ def test_no_match_left_unmatched():
     photos = [dict(id="p0", name="A.JPG", time=None), dict(id="p1", name="B.JPG", time="2026-01-01T10:00:00")]
     m = match_items(photos, [(item("a"), "Z.JPG", None), (item("b"), "B.JPG", "2026-01-01T12:00:00")])
     assert m == {}
+
+
+def test_parse_filename_prefers_rfc5987():
+    from backfill_export import parse_filename
+    assert parse_filename('attachment; filename="a.jpg"; filename*=UTF-8\'\'caf%C3%A9.jpg') == "café.jpg"
+    assert parse_filename('attachment; filename="DSCF1.JPG"') == "DSCF1.JPG"
+    assert parse_filename(None) is None
+
+
+def test_apply_album_changes_only_album_fields():
+    from backfill_export import apply_album
+    st = {"photos": [dict(id="p0", name="A", ignored=True), dict(id="p1", name="B")], "extra": 1}
+    out = apply_album(st, "U", {"p0": dict(media_key="k", base_url="b", width=3, height=4)})
+    assert out["photos"][0] == dict(id="p0", name="A", ignored=True, media_key="k", base_url="b", album_w=3, album_h=4)
+    assert out["photos"][1] == dict(id="p1", name="B") and out["album_url"] == "U" and out["extra"] == 1
