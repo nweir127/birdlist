@@ -51,3 +51,12 @@ def test_zip_respects_empty_stars(monkeypatch, tmp_path):
            photos=[dict(id="p1", name="a.jpg", src=str(src), dets=[det])], stars={code: []})
     server.export_photos("o1")
     assert zipfile.ZipFile(tmp_path / "o1" / "photos.zip").namelist() == []
+
+
+def test_has_export_follows_export_json(monkeypatch, tmp_path):
+    outing(tmp_path, monkeypatch, final={})
+    st = json.loads((tmp_path / "o1" / "state.json").read_text())
+    (tmp_path / "o1" / "state.json").write_text(json.dumps(dict(st, species=[], extra=[], counts={})))
+    assert server.get_outing("o1")["has_export"] is False
+    (tmp_path / "o1" / "export.json").write_text("{}")
+    assert server.get_outing("o1")["has_export"] is True

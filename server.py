@@ -415,6 +415,7 @@ def get_outing(oid: str):
             codes.add(d.get("code"))
             codes.update(g["code"] for g in d.get("guesses", []))
     s["names"] = {c: name_info(c) for c in codes if c and name_info(c)}
+    s["has_export"] = (odir(oid) / "export.json").exists()
     return s
 
 
