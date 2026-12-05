@@ -1137,7 +1137,7 @@ function renderExport() {
       <button class="btn primary" data-dl="export.csv" ${need.length ? 'disabled' : ''}>Download checklist (.csv)</button>
       <button class="btn" data-dl="photos.zip">Download photos (.zip)</button>
       ${need.length ? `<span class="muted">Fill in the fields above first.</span>` : ''}
-      ${S.has_export ? `<a class="btn" href="http://127.0.0.1:8766/review/${encodeURIComponent(S.id)}" target="_blank" rel="noopener">Add to Birdbook ↗</a> <span class="muted">run <code>birdbook review</code> first</span>` : ''}</p>
+      ${S.has_export ? `<a class="btn" href="http://127.0.0.1:8766/review/${encodeURIComponent(S.id)}" target="_blank" rel="noopener">Add to Birdbook ↗</a> <span class="muted" style="white-space:nowrap">(needs birdbook review running)</span>` : ''}</p>
     <ol class="steps">
       <li>Open <a href="https://ebird.org/import/upload.form" target="_blank" rel="noopener">eBird's Import data page</a>, choose <b>eBird Record Format (Extended)</b>, and upload the <b>.csv</b>. Upload only the .csv; eBird's importer doesn't take photos.</li>
       <li>Match the location to the hotspot (or your own spot) when eBird asks, then submit.</li>
