@@ -248,8 +248,10 @@ def load_photo(oid, ph):
     return P.load(src if src.exists() else odir(oid) / "preview" / f"{ph['id']}.jpg")
 
 
-def photo_entries(files, start, items_by_file=None):
-    """(photos, skipped, camera model) for these files in name order, with ids from p{start:04d} on."""
+def photo_entries(files, start, items_by_file=None, sha1s=None):
+    """(photos, skipped, camera model) for these files in name order, with ids from p{start:04d} on.
+    Each photo gets sha1, its original file's hash (from sha1s {path: hex} if given, else read here): the export's
+    identity for the photo, which must not change if the original later goes and only the preview is left."""
     photos, model, skipped = [], None, []
     for f in sorted(files, key=lambda p: p.name):
         try:
@@ -261,6 +263,7 @@ def photo_entries(files, start, items_by_file=None):
         gps = P.exif_gps(img)
         model = model or img.getexif().get(272)
         ph = dict(id=f"p{start + len(photos):04d}", name=f.name, src=str(f),
+                  sha1=(sha1s or {}).get(f) or export.sha1_file(f),
                   time=t.isoformat() if t else None, gps=gps, dets=[], done=False)
         if it := (items_by_file or {}).get(f.name):  # Google Photos identity, for downstream tools
             ph.update(media_key=it["media_key"], base_url=it["base_url"], album_w=it["width"], album_h=it["height"])
@@ -432,6 +435,7 @@ def append_items(job, oid, url, new):
     imports[job].update(phase="downloading", done=0, total=len(new))
     saved, items_by_file = download_items(job, new) if new else ([], {})
     d = odir(oid)
+    sha1s = {f: export.sha1_file(f) for f in saved}  # before taking the lock: hashing big originals takes a while
     with lock:  # downloading took a while: re-read, append only, replace atomically
         state = read_state(oid)
         if new and (state.get("processing") or state.get("relabel")):
@@ -439,7 +443,7 @@ def append_items(job, oid, url, new):
         have = {p["media_key"] for p in state["photos"] if p.get("media_key")}
         start = max((int(p["id"][1:]) for p in state["photos"]), default=-1) + 1
         fresh = [f for f in saved if items_by_file[f.name]["media_key"] not in have]
-        added = photo_entries(fresh, start, items_by_file)[0]
+        added = photo_entries(fresh, start, items_by_file, sha1s)[0]
         changed = bool(added) or state.get("album_url") != url
         if changed:
             state["photos"] += added

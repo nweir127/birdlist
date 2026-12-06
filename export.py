@@ -5,7 +5,9 @@
 
 Schema history (additive only; readers of an older schema keep working):
   1  first contract
-  2  photos[].has_gps, photos[].sha1, birds[].weak (added while still labelled 1); photos[].sha1 is the original's
+  2  photos[].has_gps, photos[].sha1, birds[].weak (added while still labelled 1). photos[].sha1 is the original file's,
+     taken at import (state photos[].sha1), even when only the preview is left; except photos imported before that
+     whose original was already gone: those keep the preview's sha1 they had under schema 1.
 """
 import argparse
 import hashlib
@@ -78,11 +80,22 @@ def file_facts(f, original):
     return w, h, has_gps
 
 
-def photo_facts(f, original, old, new):
-    """(w, h, has_gps, sha1), cached by (path, size, mtime) so repeat exports don't re-read big files."""
+def sha1_file(f):
+    """sha1 hex of a file, read in chunks (originals run to tens of MB)."""
+    with open(f, "rb") as fh:
+        return hashlib.file_digest(fh, "sha1").hexdigest()
+
+
+def photo_facts(f, original, old, new, sha1=None):
+    """(w, h, has_gps, sha1), cached by (path, size, mtime) so repeat exports don't re-read big files.
+    sha1: the original's, taken at import (ph["sha1"]); when given, the file is never hashed and it wins."""
     st = f.stat()
     key = f"{f}|{st.st_size}|{st.st_mtime_ns}|{int(original)}"
-    new[key] = old.get(key) or [*file_facts(f, original), hashlib.sha1(f.read_bytes()).hexdigest()]
+    hit = old.get(key)
+    if hit and (sha1 is None or hit[3] == sha1):
+        new[key] = hit
+    else:
+        new[key] = [*(hit[:3] if hit else file_facts(f, original)), sha1 or hashlib.sha1(f.read_bytes()).hexdigest()]
     return new[key]
 
 
@@ -110,7 +123,10 @@ def build(state, outing_dir, counts):
         original = f.exists()
         if not original:
             f = outing_dir / "preview" / f"{ph['id']}.jpg"
-        w, h, has_gps, sha1 = photo_facts(f, original, old, cache)
+        # sha1 identifies the original: ph["sha1"] (hashed at import) when present, else the original if it is still
+        # there. Only a photo imported before import-time hashing whose original is gone (no ph["sha1"]) still gets
+        # its preview's hash, as under schema 1, so the identity Birdbook already holds for it does not change.
+        w, h, has_gps, sha1 = photo_facts(f, original, old, cache, ph.get("sha1"))
         t = datetime.fromisoformat(ph["time"]) + shift if ph.get("time") else None
         if t and tz:
             t = t.replace(tzinfo=ZoneInfo(tz))

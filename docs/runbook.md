@@ -129,6 +129,9 @@ There is no delete or export-outing function in the app.
 - **Delete** an outing: stop editing it, then `rm -r outings/<id>`. To reclaim the space of its originals, delete the
   `_uploads/<dir>` named in its `src` paths; check no other outing points to the same folder first (each upload or
   album import gets its own folder, so normally none does).
+- **Photo identity**: each photo's `sha1` in `state.json` is its original file's hash, taken at import
+  (`tools/backfill_sha1.py` added it to photos imported earlier whose original was still there). `export.json` uses it
+  even after the original is gone, so Birdbook keeps recognising the photo.
 - **Move the app**: copy the whole project folder. `src` paths in `state.json` are absolute, so after a move the
   outings fall back to previews for re-identification and export unless you rewrite the paths.
 
