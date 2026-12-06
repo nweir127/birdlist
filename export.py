@@ -10,6 +10,20 @@ from PIL import Image
 import pipeline as P
 
 
+# Birdlist's review page hides 'weak' boxes (static/index.html: MIN_DET, MIN_BIRD, MIN_SHOW_PX, weak()).
+# Keep these in step with it: Birdbook skips weak boxes so it never offers a bird the owner never saw.
+MIN_DET, MIN_BIRD, MIN_SHOW_PX = 0.3, 0.5, 80
+
+
+def weak(d):
+    """The page's weak() rule. Missing det/bird/px count as passing (user-drawn boxes lack them);
+    a box the owner confirmed (user) is never weak."""
+    if d.get("user"):
+        return False
+    return bool(d.get("det", 1) < MIN_DET or d.get("bird", 1) < MIN_BIRD or d.get("px", 999) < MIN_SHOW_PX
+                or d.get("reflection"))
+
+
 def photo_picks(state, counts):
     """code -> (photo ids for eBird, reconstructed). final.photos, else stars, else best box by area x confidence.
     Key presence decides, not truthiness: an owner who removed every photo ([] in final or stars) gets none."""
@@ -69,7 +83,7 @@ def build(state, outing_dir, counts):
         if t and tz:
             t = t.replace(tzinfo=ZoneInfo(tz))
         birds = [dict(box=[d["x"], d["y"], d["w"], d["h"]], code=d["code"],
-                      p=1.0 if d["user"] else d["guesses"][0]["p"] if d.get("guesses") else 0.0, user=bool(d["user"]))
+                      p=1.0 if d["user"] else d["guesses"][0]["p"] if d.get("guesses") else 0.0, user=bool(d["user"]), weak=weak(d))
                  for d in ph["dets"] if d.get("code")]
         photos.append(dict(id=ph["id"], name=ph["name"], time=t.isoformat() if t else None,
                            media_key=ph.get("media_key"), base_url=ph.get("base_url"),
@@ -88,5 +102,7 @@ def build(state, outing_dir, counts):
 
 def write(state, outing_dir, counts):
     out = Path(outing_dir) / "export.json"
-    out.write_text(json.dumps(build(state, outing_dir, counts), indent=1))
+    tmp = out.with_suffix(".json.tmp")  # Birdbook may read while we write: never let it see half a file
+    tmp.write_text(json.dumps(build(state, outing_dir, counts), indent=1))
+    tmp.replace(out)
     return out

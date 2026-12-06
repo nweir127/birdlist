@@ -1137,7 +1137,7 @@ function renderExport() {
       <button class="btn primary" data-dl="export.csv" ${need.length ? 'disabled' : ''}>Download checklist (.csv)</button>
       <button class="btn" data-dl="photos.zip">Download photos (.zip)</button>
       ${need.length ? `<span class="muted">Fill in the fields above first.</span>` : ''}
-      ${S.has_export ? `<a class="btn" href="http://127.0.0.1:8766/review/${encodeURIComponent(S.id)}" target="_blank" rel="noopener">Add to Birdbook ↗</a> <span class="muted" style="white-space:nowrap">(needs birdbook review running)</span>` : ''}</p>
+      ${S.has_export ? `<a class="btn" id="toBirdbook" href="http://127.0.0.1:8766/review/${encodeURIComponent(S.id)}" target="_blank" rel="noopener">Add to Birdbook ↗</a> <span class="muted" style="white-space:nowrap">(needs birdbook review running)</span>` : ''}</p>
     <ol class="steps">
       <li>Open <a href="https://ebird.org/import/upload.form" target="_blank" rel="noopener">eBird's Import data page</a>, choose <b>eBird Record Format (Extended)</b>, and upload the <b>.csv</b>. Upload only the .csv; eBird's importer doesn't take photos.</li>
       <li>Match the location to the hotspot (or your own spot) when eBird asks, then submit.</li>
@@ -1155,6 +1155,22 @@ function renderExport() {
   $$('[data-need-text]').forEach(i => i.onchange = e => { const v = e.target.value.trim().toUpperCase(); if (/^[A-Z]{2}$/.test(v)) { S.meta[i.dataset.needText] = v; save(); renderExport(); } });
   $$('#exportPage [data-go]').forEach(a => a.onclick = e => { e.preventDefault(); show(a.dataset.go); });
   $('#toStationary')?.addEventListener('click', e => { e.preventDefault(); S.meta.protocol = 'Stationary'; save(); renderExport(); });
+  $('#toBirdbook')?.addEventListener('click', async e => {
+    // Refresh export.json first so Birdbook sees every correction. The tab opens now, inside the click, so Chrome
+    // doesn't block it as a popup; it goes to Birdbook once the export is written.
+    e.preventDefault();
+    const url = e.currentTarget.href, tab = window.open('about:blank', '_blank');
+    if (tab) tab.opener = null;
+    clearTimeout(saveT);
+    try {
+      await saveNow();
+      await api(`/api/outings/${S.id}/export.json?min_det=${MIN_DET}`, {method: 'POST'});
+    } catch (err) {
+      tab?.close();
+      return toast('Birdbook export not refreshed: ' + err.message);
+    }
+    if (tab) tab.location.href = url; else window.open(url, '_blank');
+  });
   $$('[data-dl]').forEach(b => b.onclick = async () => {
     S.final = Object.fromEntries(rs.map(r => [r.code, {n: r.n, comment: methodNote(r),
       photos: stars(r.code).filter(pid => live(S.photos.find(p => p.id === pid)))}]));

@@ -52,7 +52,7 @@ def test_missing_src_uses_preview(tmp_path):
     ph = export.build(state, od, {"cowscj1": 1})["photos"][0]
     assert ph["file"] == str(od / "preview" / "p1.jpg") and (ph["file_w"], ph["file_h"]) == (10, 5)
     assert ph["sha1"] == hashlib.sha1((od / "preview" / "p1.jpg").read_bytes()).hexdigest()
-    assert ph["media_key"] is None and ph["birds"] == [dict(box=[1, 2, 3, 4], code="cowscj1", p=0.9, user=False)]
+    assert ph["media_key"] is None and ph["birds"] == [dict(box=[1, 2, 3, 4], code="cowscj1", p=0.9, user=False, weak=False)]
 
 
 def test_schema_keys(tmp_path):
@@ -110,3 +110,20 @@ def test_file_size_after_exif_rotation(tmp_path):
     _gps_jpeg(src, size=(40, 20), orientation=6, lat=False)
     ph = export.build(state, od, {"cowscj1": 1})["photos"][0]
     assert (ph["file_w"], ph["file_h"]) == (20, 40)
+
+
+@pytest.mark.parametrize("extra, is_weak", [
+    ({}, False),  # no det/bird/px: passes, like the page's ?? defaults
+    (dict(det=0.9, bird=0.9, px=200), False),
+    (dict(det=0.29), True),
+    (dict(bird=0.021), True),  # DSCF3150's blurry-foliage "Western Gull"
+    (dict(px=79), True),
+    (dict(reflection=True), True),
+    (dict(det=0.3, bird=0.5, px=80), False),  # thresholds are inclusive
+    (dict(bird=0.021, user=True), False),  # the owner confirmed it: never weak
+])
+def test_weak_matches_page_rule(tmp_path, extra, is_weak):
+    state, od, _ = make(tmp_path)
+    state["photos"][0]["dets"][0].update(extra)
+    bird = export.build(state, od, {"cowscj1": 1})["photos"][0]["birds"][0]
+    assert bird["weak"] is is_weak and export.build(state, od, {})["schema"] == 1

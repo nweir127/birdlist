@@ -600,6 +600,18 @@ def export_csv(oid: str, min_det: float = 0.3):
                     headers={"Content-Disposition": f'attachment; filename="{safe_name(state)} ebird.csv"'})
 
 
+@app.post("/api/outings/{oid}/export.json")
+def refresh_export(oid: str, min_det: float = 0.3):
+    """Rewrite export.json from the current state, so Birdbook sees corrections made after the eBird download.
+    Uses the checklist prepared on the Send to eBird page (final); without one there is nothing to hand off."""
+    state = read_state(oid)
+    if not state.get("final"):
+        raise HTTPException(400, "No checklist yet. Download the checklist on the Send to eBird page first.")
+    _, counts = export_counts(state, min_det)
+    export.write(state, odir(oid), counts)
+    return dict(ok=True)
+
+
 @app.get("/api/outings/{oid}/photos.zip")
 def export_photos(oid: str, min_det: float = 0.3):
     """Photos to attach after importing, one folder per species. Kept out of the CSV download: eBird's importer
