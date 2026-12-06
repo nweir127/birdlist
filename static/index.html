@@ -294,6 +294,13 @@ a{color:var(--sky)}
       <span id="relabelMsg" class="note" style="margin:0"></span>
     </div>
   </fieldset>
+  <fieldset id="albumBox">
+    <legend>Photos</legend>
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <button class="btn" id="addMissingBtn">Add missing album photos</button>
+      <span id="albumMsg" class="note" style="margin:0"></span>
+    </div>
+  </fieldset>
   <fieldset>
     <legend>Completeness</legend>
     <label class="check"><input type="checkbox" id="complete"><span>This checklist includes every species I identified<br><span class="muted">Leave this off if you saw or heard birds you didn't photograph, unless you add them in the checklist.</span></span></label>
@@ -607,7 +614,32 @@ function renderDetails() {
   $('#mapLink').href = `https://www.openstreetmap.org/?mlat=${m.lat}&mlon=${m.lng}#map=15/${m.lat}/${m.lng}`;
   relabelNote();
   clockNote();
+  $('#albumBox').classList.toggle('hidden', !S.album_url);
+  if (!$('#addMissingBtn').disabled) $('#albumMsg').innerHTML = S.album_url ? `${S.photos.length} photos from the <a href="${esc(S.album_url)}" target="_blank" rel="noopener">Google Photos album</a>. Photos added to the album later can be brought in; your review is kept.` : '';
 }
+// photos in the album that never reached this outing: download and identify just those, then reload
+$('#addMissingBtn').onclick = async () => {
+  const b = $('#addMissingBtn'), msg = $('#albumMsg'), id = S.id;
+  b.disabled = true; msg.textContent = 'Checking the album for missing photos…';
+  try {
+    clearTimeout(saveT); await saveNow();
+    const {job} = await api(`/api/outings/${id}/add-from-album`, {method:'POST'});
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const s = await api(`/api/imports/${job}`);
+      if (s.error) throw new Error(s.error);
+      if (s.id) {
+        b.disabled = false;
+        if (S?.id === id) await openOuting(id, show.tab);
+        const done = s.added ? `Added ${s.added} new photo${s.added > 1 ? 's' : ''}` : 'No missing photos: the outing has every photo in the album';
+        msg.textContent = done; toast(done); return;
+      }
+      msg.textContent = s.pids ? `Identifying birds in ${s.identified || 0} of ${s.pids.length} new photos…`
+        : s.total ? `Downloading ${s.done} of ${s.total} new photos…` : 'Checking the album for missing photos…';
+    }
+  } catch (e) { toast(e.message); msg.textContent = e.message; }
+  finally { b.disabled = false; }
+};
 function clockNote() {
   if (!S.meta.first || S.meta.time_manual) {
     $('#clockNote').textContent = 'Your photos have no time in them, so enter when the outing started. eBird needs a date and start time.';

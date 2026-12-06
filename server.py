@@ -20,6 +20,7 @@ from PIL import Image, UnidentifiedImageError
 
 import export
 import pipeline as P
+from tools.backfill_export import match_items, probe
 
 HERE = Path(__file__).parent
 log = logging.getLogger("birdlist")
@@ -150,11 +151,13 @@ def guess_place(name):
 
 # ---------- processing ----------
 
-def process(oid):
+def process(oid, only=None):
     """Find and identify the birds in every photo not done yet, so it can pick up where a stopped run left off.
-    Whatever goes wrong, the outing ends up not processing, with the reason in state["error"]."""
+    only: a set of photo ids (photos just added to the outing); every other photo, the species list and the stops
+    already worked out are left alone. Whatever goes wrong, the outing ends up not processing, with the reason in
+    state["error"]."""
     try:
-        _process(oid)
+        _process(oid, only)
     except Exception as e:
         cur = read_state(oid)
         cur["error"] = str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"
@@ -165,23 +168,28 @@ def process(oid):
         write_state(oid, cur)
 
 
-def _process(oid):
+def _process(oid, only=None):
     d = odir(oid)
     state = read_state(oid)
     models_ready.wait()
     meta = state["meta"]
     month = next((int(p["time"][5:7]) for p in state["photos"] if p.get("time")), None)
-    try:
-        species = P.regional_species(meta["lat"], meta["lng"], month=month)
-    except Exception as e:
-        raise RuntimeError(f"Couldn't get the species list from iNaturalist ({type(e).__name__}). "
-                           "Check the internet connection and resume.") from e
-    cur = read_state(oid)
-    cur["species"] = {s["code"]: s for s in species}
-    cur["species_at"] = [meta["lat"], meta["lng"]]
-    write_state(oid, cur)
+    if only and state.get("species"):  # photos added later: identify them against the list the rest used
+        species = list(state["species"].values())
+    else:
+        try:
+            species = P.regional_species(meta["lat"], meta["lng"], month=month)
+        except Exception as e:
+            raise RuntimeError(f"Couldn't get the species list from iNaturalist ({type(e).__name__}). "
+                               "Check the internet connection and resume.") from e
+        cur = read_state(oid)
+        cur["species"] = {s["code"]: s for s in species}
+        cur["species_at"] = [meta["lat"], meta["lng"]]
+        write_state(oid, cur)
     frames = [None] * len(state["photos"])
     for i, ph in enumerate(state["photos"]):
+        if only is not None and ph["id"] not in only:
+            continue
         if ph["done"]:  # from an earlier run; its embedding is only needed for the stops
             f = d / "preview" / f"{ph['id']}.jpg"
             if f.exists():
@@ -209,7 +217,13 @@ def _process(oid):
         cur["photos"][i].update({k: ph[k] for k in ("dets", "done", "error") if k in ph})
         write_state(oid, cur)
     cur = read_state(oid)
-    cur["auto_breaks"] = P.stop_breaks([p["time"] for p in cur["photos"]], frames)
+    if only is None:
+        cur["auto_breaks"] = P.stop_breaks([p["time"] for p in cur["photos"]], frames)
+    else:  # added photos sit at the end: keep the earlier photos' stops, work out stops among the new ones
+        new = [i for i, p in enumerate(cur["photos"]) if p["id"] in only]
+        if new:
+            old = ((cur.get("auto_breaks") or []) + [True] * new[0])[:new[0]]
+            cur["auto_breaks"] = old + P.stop_breaks([cur["photos"][i]["time"] for i in new], [frames[i] for i in new])
     cur["processing"] = False
     write_state(oid, cur)
 
@@ -237,11 +251,8 @@ def load_photo(oid, ph):
     return P.load(src if src.exists() else odir(oid) / "preview" / f"{ph['id']}.jpg")
 
 
-def new_outing(name, files, album_url=None, items_by_file=None):
-    oid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
-    d = OUTINGS / oid
-    for sub in ("preview", "thumb"):
-        (d / sub).mkdir(parents=True)
+def photo_entries(files, start, items_by_file=None):
+    """(photos, skipped, camera model) for these files in name order, with ids from p{start:04d} on."""
     photos, model, skipped = [], None, []
     for f in sorted(files, key=lambda p: p.name):
         try:
@@ -252,11 +263,20 @@ def new_outing(name, files, album_url=None, items_by_file=None):
         t = P.exif_time(img)
         gps = P.exif_gps(img)
         model = model or img.getexif().get(272)
-        ph = dict(id=f"p{len(photos):04d}", name=f.name, src=str(f),
+        ph = dict(id=f"p{start + len(photos):04d}", name=f.name, src=str(f),
                   time=t.isoformat() if t else None, gps=gps, dets=[], done=False)
         if it := (items_by_file or {}).get(f.name):  # Google Photos identity, for downstream tools
             ph.update(media_key=it["media_key"], base_url=it["base_url"], album_w=it["width"], album_h=it["height"])
         photos.append(ph)
+    return photos, skipped, model
+
+
+def new_outing(name, files, album_url=None, items_by_file=None):
+    oid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+    d = OUTINGS / oid
+    for sub in ("preview", "thumb"):
+        (d / sub).mkdir(parents=True)
+    photos, skipped, model = photo_entries(files, 0, items_by_file)
     if not photos:
         shutil.rmtree(d)
         raise HTTPException(400, "None of those files could be opened as photos: "
@@ -332,33 +352,40 @@ def album_items(url):
     return (data[3][1] if len(data) > 3 else None) or "Google Photos album", items
 
 
+def download_items(job, items):
+    """Originals of these album items into _uploads/<job>, in parallel: ([saved photo paths], {file name: item}).
+    Counts imports[job]["done"] up as each lands; videos are dropped."""
+    dest = OUTINGS / "_uploads" / job
+    dest.mkdir(parents=True)
+    items_by_file = {}
+
+    def fetch(item):
+        src, key = item["base_url"] + "=d", item["media_key"]
+        with httpx.stream("GET", src, follow_redirects=True, timeout=120) as r:
+            r.raise_for_status()
+            fname = re.search(r'filename="([^"]+)"', r.headers.get("content-disposition", ""))
+            name = Path(fname.group(1) if fname else f"{key}.jpg").name
+            with lock:  # downloads run in parallel; claim the name before another thread does
+                target = unique(dest, name)
+                target.touch()
+                items_by_file[target.name] = item
+            with open(target, "wb") as out:
+                for chunk in r.iter_bytes(1 << 20):
+                    out.write(chunk)
+        imports[job]["done"] += 1
+        return target
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(6) as pool:
+        saved = [t for t in pool.map(fetch, items) if t.suffix.lower() in EXTS]
+    return saved, items_by_file
+
+
 def import_album(job, url):
     try:
         title, items = album_items(url)
         imports[job].update(total=len(items), name=title)
-        dest = OUTINGS / "_uploads" / job
-        dest.mkdir(parents=True)
-        saved, items_by_file = [], {}
-
-        def fetch(item):
-            src, key = item["base_url"] + "=d", item["media_key"]
-            with httpx.stream("GET", src, follow_redirects=True, timeout=120) as r:
-                r.raise_for_status()
-                fname = re.search(r'filename="([^"]+)"', r.headers.get("content-disposition", ""))
-                name = Path(fname.group(1) if fname else f"{key}.jpg").name
-                with lock:  # downloads run in parallel; claim the name before another thread does
-                    target = unique(dest, name)
-                    target.touch()
-                    items_by_file[target.name] = item
-                with open(target, "wb") as out:
-                    for chunk in r.iter_bytes(1 << 20):
-                        out.write(chunk)
-            imports[job]["done"] += 1
-            return target
-
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(6) as pool:
-            saved = [t for t in pool.map(fetch, items) if t.suffix.lower() in EXTS]
+        saved, items_by_file = download_items(job, items)
         if not saved:
             raise ValueError("No photos in that album (videos are skipped).")
         imports[job]["id"] = new_outing(title, saved, album_url=url, items_by_file=items_by_file)
@@ -377,11 +404,87 @@ def from_album(url: str = Form(...)):
     return dict(job=job)
 
 
+def missing_items(photos, items):
+    """Album items not yet in the outing: not one of its media keys and, for photos imported before media keys were
+    kept, not the same file name and EXIF time (backfill's matching; costs a ranged GET per candidate)."""
+    have = {p["media_key"] for p in photos if p.get("media_key")}
+    new = [it for it in items if it["media_key"] not in have]
+    keyless = [p for p in photos if not p.get("media_key")]
+    if new and keyless:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(6) as pool:
+            probes = list(pool.map(probe, new))
+        known = {it["media_key"] for it in match_items(keyless, probes).values()}
+        new = [it for it in new if it["media_key"] not in known]
+    return new
+
+
+def add_album_photos(job, oid, url):
+    """Bring album photos the outing doesn't have yet into it, as new photos after the last, and identify just those."""
+    try:
+        _, items = album_items(url)
+        new = missing_items(read_state(oid)["photos"], items)
+        imports[job].update(total=len(new))
+        saved, items_by_file = download_items(job, new) if new else ([], {})
+        d = odir(oid)
+        with lock:  # downloading took a while: re-read, append only, replace atomically
+            state = read_state(oid)
+            if new and (state.get("processing") or state.get("relabel")):
+                raise RuntimeError("The outing started processing meanwhile; try again when it's done")
+            have = {p["media_key"] for p in state["photos"] if p.get("media_key")}
+            start = max((int(p["id"][1:]) for p in state["photos"]), default=-1) + 1
+            fresh = [f for f in saved if items_by_file[f.name]["media_key"] not in have]
+            added = photo_entries(fresh, start, items_by_file)[0]
+            changed = bool(added) or state.get("album_url") != url
+            if changed:
+                state["photos"] += added
+                state["album_url"] = url
+                if added:
+                    state.update(processing=True, error=None)
+                tmp = d / "state.json.tmp"
+                tmp.write_text(json.dumps(state))
+                tmp.replace(d / "state.json")
+        if changed:
+            schedule_export(oid)
+        imports[job].update(phase="identifying", pids=[p["id"] for p in added])
+        if added:
+            process(oid, only={p["id"] for p in added})
+            s = read_state(oid)
+            if s.get("error") and not all(p["done"] for p in s["photos"] if p["id"] in imports[job]["pids"]):
+                raise RuntimeError(f"Added {len(added)} photos, but identifying them stopped: {s['error']}")
+        imports[job].update(added=len(added), names=[p["name"] for p in added], id=oid)
+    except Exception as e:
+        imports[job]["error"] = str(e)
+
+
+@app.post("/api/outings/{oid}/add-from-album")
+def add_from_album(oid: str, body: dict | None = None):
+    """Add the album's photos that never made it into this outing. Review work on the existing photos is kept."""
+    s = read_state(oid)
+    url = ((body or {}).get("album") or "").strip()
+    if url and not re.match(r"https://(photos\.app\.goo\.gl|photos\.google\.com/share)/", url):
+        raise HTTPException(400, "Paste a Google Photos shared album link (photos.app.goo.gl/…)")
+    url = url or s.get("album_url")
+    if not url:
+        raise HTTPException(400, "This outing has no Google Photos album link. Give one to add photos from.")
+    if s.get("processing") or s.get("relabel"):
+        raise HTTPException(409, "This outing is still being processed")
+    if any(j.get("outing") == oid and not (j["id"] or j["error"]) for j in imports.values()):
+        raise HTTPException(409, "Already adding photos to this outing")
+    job = uuid.uuid4().hex[:8]
+    imports[job] = dict(done=0, total=None, name=s["name"], id=None, error=None, outing=oid)
+    threading.Thread(target=add_album_photos, args=(job, oid, url), daemon=True).start()
+    return dict(job=job)
+
+
 @app.get("/api/imports/{job}")
 def import_status(job: str):
     if job not in imports:
         raise HTTPException(404)
-    return imports[job]
+    j = imports[job]
+    if j.get("pids") and not (j["id"] or j["error"]):  # adding to an outing: how many of the new photos are identified
+        j["identified"] = sum(p["done"] for p in read_state(j["outing"])["photos"] if p["id"] in j["pids"])
+    return j
 
 
 @app.post("/api/outings/from-path")
