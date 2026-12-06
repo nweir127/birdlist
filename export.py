@@ -1,13 +1,31 @@
-"""export.json: the versioned contract Birdbook reads. Pure functions; must not import server."""
+"""export.json: the versioned contract Birdbook reads. Must not import server, pipeline or torch: it is also a CLI.
+
+    python -m export --all          rewrite export.json for every finished outing
+    python -m export <outing id>... just these
+
+Schema history (additive only; readers of an older schema keep working):
+  1  first contract
+  2  photos[].has_gps, photos[].sha1, birds[].weak (added while still labelled 1); photos[].sha1 is the original's
+"""
+import argparse
 import hashlib
 import json
+import os
+import sys
+import threading
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from PIL import Image
+from pillow_heif import register_heif_opener
 
-import pipeline as P
+import taxonomy
+
+register_heif_opener()  # HEIC originals (pipeline registers it too; this module must not need pipeline)
+SCHEMA = 2
+OUTINGS = Path(__file__).parent / "outings"
 
 
 # Birdlist's review page hides 'weak' boxes (static/index.html: MIN_DET, MIN_BIRD, MIN_SHOW_PX, weak()).
@@ -105,12 +123,12 @@ def build(state, outing_dir, counts):
                            file=str(f), file_w=w, file_h=h, has_gps=has_gps, sha1=sha1,
                            ignored=bool(ph.get("ignored")), birds=birds))
     if cache != old:
-        tmp = cf.with_suffix(".json.tmp")
+        tmp = _tmp(cf)
         tmp.write_text(json.dumps(cache))
         tmp.replace(cf)
-    version, inferred = P.taxonomy_version()
+    version, inferred = taxonomy.taxonomy_version()
     picks = photo_picks(state, counts)
-    return dict(schema=1, outing_id=state["id"], name=state["name"], album_url=state.get("album_url"),
+    return dict(schema=SCHEMA, outing_id=state["id"], name=state["name"], album_url=state.get("album_url"),
                 location=m.get("location"), lat=m.get("lat"), lng=m.get("lng"), tz=tz,
                 taxonomy=dict(version=version, inferred=inferred),
                 checklist={c: dict(count=n, ebird_photos=picks[c][0], picks_reconstructed=picks[c][1])
@@ -118,9 +136,74 @@ def build(state, outing_dir, counts):
                 photos=photos)
 
 
+def _tmp(f):
+    """A temp name next to f, unique per process and thread: the server and this CLI may write at the same time."""
+    return f.with_name(f".{f.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+
+
 def write(state, outing_dir, counts):
     out = Path(outing_dir) / "export.json"
-    tmp = out.with_suffix(".json.tmp")  # Birdbook may read while we write: never let it see half a file
+    tmp = _tmp(out)  # Birdbook may read while we write: never let it see half a file
     tmp.write_text(json.dumps(build(state, outing_dir, counts), indent=1))
     tmp.replace(out)
     return out
+
+
+def checklist(state, min_det):
+    """Fallback for an export the page didn't prepare: max per photo of confident boxes, no flocks or stops."""
+    per_photo = defaultdict(Counter)
+    for ph in state["photos"]:
+        for d in [] if ph.get("ignored") else ph["dets"]:
+            if d.get("code") and (d["user"] or (d["det"] >= max(min_det, 0.4) and d["guesses"][0]["p"] >= 0.6
+                                                and d.get("px", 999) >= 120 and d.get("bird", 1) >= 0.5
+                                                and not d.get("reflection"))):
+                per_photo[ph["id"]][d["code"]] += 1
+    auto = Counter()
+    for c in per_photo.values():
+        for code, n in c.items():
+            auto[code] = max(auto[code], n)
+    for code in state["extra"]:
+        auto.setdefault(code, 1)
+    counts = {code: state["counts"].get(code, n) for code, n in auto.items()}
+    return {c: n for c, n in counts.items() if n}
+
+
+def export_counts(state, min_det):
+    final = state.get("final") or {c: dict(n=n, comment="") for c, n in checklist(state, min_det).items()}
+    return final, {c: f["n"] for c, f in final.items() if f["n"]}
+
+
+def write_outing(outing_dir):
+    """What the server does after each save: rewrite export.json from state.json if the checklist is finished.
+    Returns the path written, or None for an outing not finished yet."""
+    outing_dir = Path(outing_dir)
+    state = json.loads((outing_dir / "state.json").read_text())
+    if not state.get("final"):
+        return None
+    return write(state, outing_dir, export_counts(state, 0.3)[1])
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m export", description="Rewrite export.json from state.json.")
+    ap.add_argument("ids", nargs="*", help="outing ids (folder names under outings/)")
+    ap.add_argument("--all", action="store_true", help="every outing with a state.json")
+    ap.add_argument("--outings", default=str(OUTINGS), help="outings folder (default: %(default)s)")
+    a = ap.parse_args(argv)
+    root = Path(a.outings)
+    if a.all == bool(a.ids):
+        ap.error("give outing ids or --all")
+    dirs = sorted(d for d in root.iterdir() if d.name != "_uploads" and (d / "state.json").exists()) if a.all \
+        else [root / i for i in a.ids]
+    failed = 0
+    for d in dirs:
+        try:
+            out = write_outing(d)
+            print(f"{d.name}: {'wrote ' + str(out) if out else 'skipped (checklist not finished)'}")
+        except Exception as e:
+            failed += 1
+            print(f"{d.name}: FAILED {type(e).__name__}: {e}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

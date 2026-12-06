@@ -5,12 +5,12 @@ import pytest
 from PIL import Image
 
 import export
-import pipeline
+import taxonomy
 
 
 @pytest.fixture(autouse=True)
 def no_taxonomy_io(monkeypatch):
-    monkeypatch.setattr(pipeline, "taxonomy_version", lambda: ("2026", False))
+    monkeypatch.setattr(taxonomy, "taxonomy_version", lambda: ("2026", False))
 
 KEYS = {"schema", "outing_id", "name", "album_url", "location", "lat", "lng", "tz", "taxonomy", "checklist", "photos"}
 
@@ -126,4 +126,4 @@ def test_weak_matches_page_rule(tmp_path, extra, is_weak):
     state, od, _ = make(tmp_path)
     state["photos"][0]["dets"][0].update(extra)
     bird = export.build(state, od, {"cowscj1": 1})["photos"][0]["birds"][0]
-    assert bird["weak"] is is_weak and export.build(state, od, {})["schema"] == 1
+    assert bird["weak"] is is_weak and export.build(state, od, {})["schema"] == 2

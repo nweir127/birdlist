@@ -9,7 +9,6 @@ import threading
 import time
 import uuid
 import zipfile
-from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -86,9 +85,7 @@ def schedule_export(oid):
     def run():
         try:
             _export_timers.pop(oid, None)
-            state = read_state(oid)
-            if state.get("final"):
-                export.write(state, odir(oid), export_counts(state, 0.3)[1])
+            export.write_outing(odir(oid))  # the same call as `python -m export`
         except Exception:
             log.exception("background export.json write failed for %s", oid)
     with _timer_lock:
@@ -740,28 +737,7 @@ def species_search(q: str, oid: str | None = None, limit: int = 12):
 
 # ---------- export ----------
 
-def checklist(state, min_det):
-    """Fallback for an export the page didn't prepare: max per photo of confident boxes, no flocks or stops."""
-    per_photo = defaultdict(Counter)
-    for ph in state["photos"]:
-        for d in [] if ph.get("ignored") else ph["dets"]:
-            if d.get("code") and (d["user"] or (d["det"] >= max(min_det, 0.4) and d["guesses"][0]["p"] >= 0.6
-                                                and d.get("px", 999) >= 120 and d.get("bird", 1) >= 0.5
-                                                and not d.get("reflection"))):
-                per_photo[ph["id"]][d["code"]] += 1
-    auto = Counter()
-    for c in per_photo.values():
-        for code, n in c.items():
-            auto[code] = max(auto[code], n)
-    for code in state["extra"]:
-        auto.setdefault(code, 1)
-    counts = {code: state["counts"].get(code, n) for code, n in auto.items()}
-    return {c: n for c, n in counts.items() if n}
-
-
-def export_counts(state, min_det):
-    final = state.get("final") or {c: dict(n=n, comment="") for c, n in checklist(state, min_det).items()}
-    return final, {c: f["n"] for c, f in final.items() if f["n"]}
+checklist, export_counts = export.checklist, export.export_counts  # moved to export.py (torch-free CLI)
 
 
 def safe_name(state):

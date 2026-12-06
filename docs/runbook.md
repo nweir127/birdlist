@@ -96,6 +96,8 @@ listed in `.gitignore`.
 | `outings/<id>/state.json.tmp` | Written then renamed over `state.json` on every save. Normally absent. | Yes, if the server is stopped. |
 | `outings/<id>/preview/pNNNN.jpg` | 2400 px (longest side) JPEG copy of each photo, quality 85. Shown in review; used for re-identification and export if the original is gone. | Not recommended: the review screen needs them, and nothing regenerates them. |
 | `outings/<id>/thumb/pNNNN.jpg` | 320 px thumbnails, quality 75, for the filmstrip and pickers. | Not recommended, same reason. |
+| `outings/<id>/export.json` | The outing for Birdbook (schema in `export.py`). Rewritten about 2 s after each save of a finished outing; `python -m export --all` (or `python -m export <id>`) rewrites it without the server or the models. | Yes; regenerate it with `python -m export <id>`. |
+| `outings/<id>/.export_cache.json` | Per-photo size/GPS/sha1 cache for `export.json`. | Yes. |
 | `outings/<id>/photos.zip` | The last photos export. Rebuilt on each download. | Yes. |
 | `outings/<id>/frames.npy` | Left over from an earlier version; the current code neither writes nor reads it. | Yes. |
 | `outings/_uploads/<8 hex>/` | Original photos copied in by drag-and-drop, the file pickers, zips (extracted), and Google Photos imports. `state.json` points at these files. | Only if you accept that re-identification and photo export fall back to the 2400 px previews. |
@@ -117,6 +119,9 @@ folder by far.
 
 There is no delete or export-outing function in the app.
 
+- **Back up review work**: `tools/backup_state.sh` copies every `state.json` and `export.json` (no photos) into the
+  local git repo `../birdlist-state-backup` and commits when something changed. It pushes only if that repo has a
+  remote; add a private one and schedule the script yourself.
 - **Back up** an outing: copy `outings/<id>/`. To keep full-resolution photos, also copy the originals it points to
   (`grep -o '"src": "[^"]*"' outings/<id>/state.json` lists them; uploaded ones are under `outings/_uploads/`).
 - **Restore**: put the folder back under `outings/`. It reappears on the home page; the list is read from disk on
