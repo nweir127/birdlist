@@ -296,10 +296,13 @@ a{color:var(--sky)}
   </fieldset>
   <fieldset id="albumBox">
     <legend>Photos</legend>
-    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+    <label>Google Photos album<input id="albumUrl" type="url" spellcheck="false" placeholder="https://photos.app.goo.gl/…"></label>
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px">
+      <button class="btn" id="useAlbumBtn">Use this album</button>
+      <label class="check" style="align-items:center"><input type="checkbox" id="albumAddMissing" checked style="margin:0"><span>also add missing photos</span></label>
       <button class="btn" id="addMissingBtn">Add missing album photos</button>
-      <span id="albumMsg" class="note" style="margin:0"></span>
     </div>
+    <div id="albumMsg" class="note"></div>
   </fieldset>
   <fieldset>
     <legend>Completeness</legend>
@@ -373,6 +376,7 @@ let S = null, cur = 0, sel = new Set(), view = {s:1, tx:0, ty:0}, aspect = {}, s
 let flockMode = false, selFlock = null, expanded = null;
 
 // ---------- helpers ----------
+let albumBusy = false;  // an album job is running: leave its message alone
 const api = async (p, o) => { const r = await fetch(p, o); if (!r.ok) throw new Error((await r.json().catch(()=>({}))).detail || r.statusText); return r.json(); };
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), 1800); };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -614,13 +618,51 @@ function renderDetails() {
   $('#mapLink').href = `https://www.openstreetmap.org/?mlat=${m.lat}&mlon=${m.lng}#map=15/${m.lat}/${m.lng}`;
   relabelNote();
   clockNote();
-  $('#albumBox').classList.toggle('hidden', !S.album_url);
-  if (!$('#addMissingBtn').disabled) $('#albumMsg').innerHTML = S.album_url ? `${S.photos.length} photos from the <a href="${esc(S.album_url)}" target="_blank" rel="noopener">Google Photos album</a>. Photos added to the album later can be brought in; your review is kept.` : '';
+  if (!albumBusy) albumNote();
 }
+function albumNote() {
+  $('#albumUrl').value = S.album_url || '';
+  $('#addMissingBtn').classList.toggle('hidden', !S.album_url);
+  $('#albumMsg').innerHTML = S.album_url ? `${S.photos.length} photos from the <a href="${esc(S.album_url)}" target="_blank" rel="noopener">Google Photos album</a>. Photos added to the album later can be brought in; your review is kept. To point the outing at another album, paste its link and click Use this album.`
+    : 'No Google Photos album. Paste a shared album link and click Use this album to link the photos to it.';
+}
+// point the outing at another album: re-match its photos (album fields only; the review is kept), optionally add the rest
+$('#useAlbumBtn').onclick = async () => {
+  const url = $('#albumUrl').value.trim(), msg = $('#albumMsg'), id = S.id, addMissing = $('#albumAddMissing').checked;
+  if (!/^https:\/\/(photos\.app\.goo\.gl|photos\.google\.com\/share)\/\S+$/.test(url)) {
+    msg.textContent = 'Paste a Google Photos shared album link (https://photos.app.goo.gl/… or https://photos.google.com/share/…)'; return;
+  }
+  const btns = ['#useAlbumBtn', '#addMissingBtn'].map(s => $(s));
+  albumBusy = true; btns.forEach(b => b.disabled = true); msg.textContent = 'Opening the album…';
+  try {
+    clearTimeout(saveT); await saveNow();
+    const {job} = await api(`/api/outings/${id}/album`, {method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify({album: url, add_missing: addMissing})});
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const s = await api(`/api/imports/${job}`);
+      if (s.error) throw new Error(s.error);
+      if (s.id) {
+        albumBusy = false;
+        if (S?.id === id) await openOuting(id, show.tab);
+        const done = albumResult(s);
+        msg.textContent = done; toast(done.split('. ')[0]); return;
+      }
+      msg.textContent = s.phase === 'identifying' && s.pids ? `Identifying birds in ${s.identified || 0} of ${s.pids.length} new photos…`
+        : s.phase === 'downloading' ? `Downloading ${s.done} of ${s.total} new photos…`
+        : s.total ? `Matching your photos to the album: ${s.done} of ${s.total} album photos checked…` : 'Opening the album…';
+    }
+  } catch (e) { toast(e.message); msg.textContent = e.message; }
+  finally { albumBusy = false; btns.forEach(b => b.disabled = false); }
+};
+const albumResult = s => [`Album changed: ${s.matched} of ${s.photos} photos matched`,
+  s.added ? `Added ${s.added} new photo${s.added > 1 ? 's' : ''}` : '',
+  s.unmatched?.length ? `Not in the album: ${s.unmatched.slice(0, 12).join(', ')}${s.unmatched.length > 12 ? ` and ${s.unmatched.length - 12} more` : ''}` : ''
+].filter(Boolean).join('. ') + '.';
 // photos in the album that never reached this outing: download and identify just those, then reload
 $('#addMissingBtn').onclick = async () => {
   const b = $('#addMissingBtn'), msg = $('#albumMsg'), id = S.id;
-  b.disabled = true; msg.textContent = 'Checking the album for missing photos…';
+  albumBusy = true; b.disabled = $('#useAlbumBtn').disabled = true; msg.textContent = 'Checking the album for missing photos…';
   try {
     clearTimeout(saveT); await saveNow();
     const {job} = await api(`/api/outings/${id}/add-from-album`, {method:'POST'});
@@ -629,7 +671,7 @@ $('#addMissingBtn').onclick = async () => {
       const s = await api(`/api/imports/${job}`);
       if (s.error) throw new Error(s.error);
       if (s.id) {
-        b.disabled = false;
+        albumBusy = false; b.disabled = false;
         if (S?.id === id) await openOuting(id, show.tab);
         const done = s.added ? `Added ${s.added} new photo${s.added > 1 ? 's' : ''}` : 'No missing photos: the outing has every photo in the album';
         msg.textContent = done; toast(done); return;
@@ -638,7 +680,7 @@ $('#addMissingBtn').onclick = async () => {
         : s.total ? `Downloading ${s.done} of ${s.total} new photos…` : 'Checking the album for missing photos…';
     }
   } catch (e) { toast(e.message); msg.textContent = e.message; }
-  finally { b.disabled = false; }
+  finally { albumBusy = false; b.disabled = $('#useAlbumBtn').disabled = false; }
 };
 function clockNote() {
   if (!S.meta.first || S.meta.time_manual) {

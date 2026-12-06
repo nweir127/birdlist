@@ -20,7 +20,7 @@ from PIL import Image, UnidentifiedImageError
 
 import export
 import pipeline as P
-from tools.backfill_export import match_items, probe
+from album_match import apply_album, match_album, match_items, probe
 
 HERE = Path(__file__).parent
 log = logging.getLogger("birdlist")
@@ -424,37 +424,43 @@ def add_album_photos(job, oid, url):
     try:
         _, items = album_items(url)
         new = missing_items(read_state(oid)["photos"], items)
-        imports[job].update(total=len(new))
-        saved, items_by_file = download_items(job, new) if new else ([], {})
-        d = odir(oid)
-        with lock:  # downloading took a while: re-read, append only, replace atomically
-            state = read_state(oid)
-            if new and (state.get("processing") or state.get("relabel")):
-                raise RuntimeError("The outing started processing meanwhile; try again when it's done")
-            have = {p["media_key"] for p in state["photos"] if p.get("media_key")}
-            start = max((int(p["id"][1:]) for p in state["photos"]), default=-1) + 1
-            fresh = [f for f in saved if items_by_file[f.name]["media_key"] not in have]
-            added = photo_entries(fresh, start, items_by_file)[0]
-            changed = bool(added) or state.get("album_url") != url
-            if changed:
-                state["photos"] += added
-                state["album_url"] = url
-                if added:
-                    state.update(processing=True, error=None)
-                tmp = d / "state.json.tmp"
-                tmp.write_text(json.dumps(state))
-                tmp.replace(d / "state.json")
-        if changed:
-            schedule_export(oid)
-        imports[job].update(phase="identifying", pids=[p["id"] for p in added])
-        if added:
-            process(oid, only={p["id"] for p in added})
-            s = read_state(oid)
-            if s.get("error") and not all(p["done"] for p in s["photos"] if p["id"] in imports[job]["pids"]):
-                raise RuntimeError(f"Added {len(added)} photos, but identifying them stopped: {s['error']}")
+        added = append_items(job, oid, url, new)
         imports[job].update(added=len(added), names=[p["name"] for p in added], id=oid)
     except Exception as e:
         imports[job]["error"] = str(e)
+
+
+def append_items(job, oid, url, new):
+    """Download these album items, append them to the outing as new photos and identify just those: [added photos]."""
+    imports[job].update(phase="downloading", done=0, total=len(new))
+    saved, items_by_file = download_items(job, new) if new else ([], {})
+    d = odir(oid)
+    with lock:  # downloading took a while: re-read, append only, replace atomically
+        state = read_state(oid)
+        if new and (state.get("processing") or state.get("relabel")):
+            raise RuntimeError("The outing started processing meanwhile; try again when it's done")
+        have = {p["media_key"] for p in state["photos"] if p.get("media_key")}
+        start = max((int(p["id"][1:]) for p in state["photos"]), default=-1) + 1
+        fresh = [f for f in saved if items_by_file[f.name]["media_key"] not in have]
+        added = photo_entries(fresh, start, items_by_file)[0]
+        changed = bool(added) or state.get("album_url") != url
+        if changed:
+            state["photos"] += added
+            state["album_url"] = url
+            if added:
+                state.update(processing=True, error=None)
+            tmp = d / "state.json.tmp"
+            tmp.write_text(json.dumps(state))
+            tmp.replace(d / "state.json")
+    if changed:
+        schedule_export(oid)
+    imports[job].update(phase="identifying", pids=[p["id"] for p in added])
+    if added:
+        process(oid, only={p["id"] for p in added})
+        s = read_state(oid)
+        if s.get("error") and not all(p["done"] for p in s["photos"] if p["id"] in imports[job]["pids"]):
+            raise RuntimeError(f"Added {len(added)} photos, but identifying them stopped: {s['error']}")
+    return added
 
 
 @app.post("/api/outings/{oid}/add-from-album")
@@ -467,13 +473,74 @@ def add_from_album(oid: str, body: dict | None = None):
     url = url or s.get("album_url")
     if not url:
         raise HTTPException(400, "This outing has no Google Photos album link. Give one to add photos from.")
-    if s.get("processing") or s.get("relabel"):
-        raise HTTPException(409, "This outing is still being processed")
-    if any(j.get("outing") == oid and not (j["id"] or j["error"]) for j in imports.values()):
-        raise HTTPException(409, "Already adding photos to this outing")
+    check_outing_free(oid, s)
     job = uuid.uuid4().hex[:8]
     imports[job] = dict(done=0, total=None, name=s["name"], id=None, error=None, outing=oid)
     threading.Thread(target=add_album_photos, args=(job, oid, url), daemon=True).start()
+    return dict(job=job)
+
+
+ALBUM_LINK = re.compile(r"https://(photos\.app\.goo\.gl|photos\.google\.com/share)/\S+")
+
+
+def check_outing_free(oid, s):
+    if s.get("processing") or s.get("relabel"):
+        raise HTTPException(409, "This outing is still being processed")
+    if any(j.get("outing") == oid and not (j["id"] or j["error"]) for j in imports.values()):
+        raise HTTPException(409, "Already changing this outing's photos; wait for that to finish")
+
+
+def change_album(job, oid, url, items, add_missing):
+    """Re-match the outing's photos to another album, then (add_missing) bring in the album's photos it lacks."""
+    try:
+        photos = read_state(oid)["photos"]
+        imports[job].update(phase="matching", done=0, total=len(items))
+
+        def tick():
+            with lock:
+                imports[job]["done"] += 1
+        matches, _ = match_album(photos, items, probe, on_probe=tick)
+        d = odir(oid)
+        with lock:  # probing took a while: re-read, change only the album fields, replace atomically
+            state = apply_album(read_state(oid), url, matches)
+            tmp = d / "state.json.tmp"
+            tmp.write_text(json.dumps(state))
+            tmp.replace(d / "state.json")
+        schedule_export(oid)
+        result = dict(matched=len(matches), photos=len(state["photos"]),
+                      unmatched=[p["name"] for p in state["photos"] if p["id"] not in matches], added=0, names=[])
+        if add_missing:
+            claimed = {it["media_key"] for it in matches.values()}
+            added = append_items(job, oid, url, [it for it in items if it["media_key"] not in claimed])
+            result.update(added=len(added), names=[p["name"] for p in added])
+        imports[job].update(**result, id=oid)
+    except Exception as e:
+        imports[job]["error"] = str(e)
+
+
+@app.post("/api/outings/{oid}/album")
+def set_album(oid: str, body: dict):
+    """Point the outing at another Google Photos album: re-match its photos to the album's (album fields only; review
+    work is untouched) and, with add_missing, add the album's photos the outing lacks. A job, polled at /api/imports."""
+    s = read_state(oid)
+    url = str((body or {}).get("album") or "").strip()
+    if not ALBUM_LINK.fullmatch(url):
+        raise HTTPException(400, "Paste a Google Photos shared album link (photos.app.goo.gl/… or photos.google.com/share/…)")
+    check_outing_free(oid, s)
+    try:
+        _, items = album_items(url)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Couldn't open that album ({type(e).__name__}). Check the internet connection.")
+    except ValueError as e:
+        if isinstance(e, json.JSONDecodeError):
+            raise HTTPException(400, "That link didn't open a shared album. In Google Photos, use Share → Create link.")
+        raise HTTPException(400, str(e))
+    except Exception:  # an album page laid out in a way album_items doesn't know
+        raise HTTPException(400, "That link didn't open a shared album. In Google Photos, use Share → Create link.")
+    job = uuid.uuid4().hex[:8]
+    imports[job] = dict(done=0, total=None, name=s["name"], id=None, error=None, outing=oid, phase="matching")
+    threading.Thread(target=change_album, args=(job, oid, url, items, bool(body.get("add_missing"))),
+                     daemon=True).start()
     return dict(job=job)
 
 
