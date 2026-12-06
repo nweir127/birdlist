@@ -60,6 +60,14 @@ def file_facts(f, original):
     return w, h, has_gps
 
 
+def photo_facts(f, original, old, new):
+    """(w, h, has_gps, sha1), cached by (path, size, mtime) so repeat exports don't re-read big files."""
+    st = f.stat()
+    key = f"{f}|{st.st_size}|{st.st_mtime_ns}|{int(original)}"
+    new[key] = old.get(key) or [*file_facts(f, original), hashlib.sha1(f.read_bytes()).hexdigest()]
+    return new[key]
+
+
 def tz_name(lat, lng):
     if lat is None or lng is None:
         return None
@@ -73,12 +81,18 @@ def build(state, outing_dir, counts):
     tz = tz_name(m.get("lat"), m.get("lng"))
     shift = timedelta(minutes=m.get("clock_offset_min") or 0)
     photos = []
+    cf = outing_dir / ".export_cache.json"
+    try:
+        old = json.loads(cf.read_text())
+    except Exception:
+        old = {}
+    cache = {}  # only entries for the photos still present
     for ph in state["photos"]:
         f = Path(ph["src"])
         original = f.exists()
         if not original:
             f = outing_dir / "preview" / f"{ph['id']}.jpg"
-        w, h, has_gps = file_facts(f, original)
+        w, h, has_gps, sha1 = photo_facts(f, original, old, cache)
         t = datetime.fromisoformat(ph["time"]) + shift if ph.get("time") else None
         if t and tz:
             t = t.replace(tzinfo=ZoneInfo(tz))
@@ -88,8 +102,12 @@ def build(state, outing_dir, counts):
         photos.append(dict(id=ph["id"], name=ph["name"], time=t.isoformat() if t else None,
                            media_key=ph.get("media_key"), base_url=ph.get("base_url"),
                            album_w=ph.get("album_w"), album_h=ph.get("album_h"),
-                           file=str(f), file_w=w, file_h=h, has_gps=has_gps, sha1=hashlib.sha1(f.read_bytes()).hexdigest(),
+                           file=str(f), file_w=w, file_h=h, has_gps=has_gps, sha1=sha1,
                            ignored=bool(ph.get("ignored")), birds=birds))
+    if cache != old:
+        tmp = cf.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cache))
+        tmp.replace(cf)
     version, inferred = P.taxonomy_version()
     picks = photo_picks(state, counts)
     return dict(schema=1, outing_id=state["id"], name=state["name"], album_url=state.get("album_url"),

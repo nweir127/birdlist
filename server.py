@@ -73,6 +73,33 @@ def write_state(oid, state):
         tmp = odir(oid) / "state.json.tmp"
         tmp.write_text(json.dumps(state))
         tmp.replace(odir(oid) / "state.json")
+    schedule_export(oid)
+
+
+EXPORT_DELAY = 2.0
+_export_timers = {}
+
+
+def schedule_export(oid):
+    """Keep export.json current: one rewrite EXPORT_DELAY s after the last save of an outing. Never raises."""
+    def run():
+        try:
+            _export_timers.pop(oid, None)
+            state = read_state(oid)
+            if state.get("final"):
+                export.write(state, odir(oid), export_counts(state, 0.3)[1])
+        except Exception:
+            log.exception("background export.json write failed for %s", oid)
+    with _timer_lock:
+        old = _export_timers.pop(oid, None)
+        if old:
+            old.cancel()
+        t = _export_timers[oid] = threading.Timer(EXPORT_DELAY, run)
+        t.daemon = True
+        t.start()
+
+
+_timer_lock = threading.Lock()
 
 
 def cameras():

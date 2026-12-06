@@ -84,3 +84,48 @@ def test_refresh_export_needs_final(monkeypatch, tmp_path):
         server.refresh_export("o1")
     assert e.value.status_code == 400 and "Send to eBird" in e.value.detail
     assert not (tmp_path / "o1" / "export.json").exists()
+
+
+def _saved(tmp_path, monkeypatch, final, delay=0.05):
+    monkeypatch.setattr(server, "EXPORT_DELAY", delay)
+    outing(tmp_path, monkeypatch, final)
+    return server.read_state("o1")
+
+
+def test_save_rewrites_export_debounced(monkeypatch, tmp_path):
+    import time
+    code = next(iter(server.TAX_BY_CODE))
+    s = _saved(tmp_path, monkeypatch, {code: dict(n=2, comment="")})
+    calls = []
+    real = export.write
+    monkeypatch.setattr(export, "write", lambda *a: calls.append(1) or real(*a))
+    for _ in range(3):
+        server.write_state("o1", s)
+    time.sleep(0.5)
+    assert len(calls) == 1
+    assert json.loads((tmp_path / "o1" / "export.json").read_text())["checklist"][code]["count"] == 2
+
+
+def test_save_without_final_writes_no_export(monkeypatch, tmp_path):
+    import time
+    s = _saved(tmp_path, monkeypatch, None)
+    server.write_state("o1", s)
+    time.sleep(0.3)
+    assert not (tmp_path / "o1" / "export.json").exists()
+
+
+def test_export_cache_avoids_rehash(monkeypatch, tmp_path):
+    (tmp_path / "o1").mkdir()
+    src = tmp_path / "a.jpg"
+    Image.new("RGB", (8, 8)).save(src)
+    ph = dict(id="p1", name="a", src=str(src), time=None, dets=[])
+    state = dict(id="o1", name="W", photos=[ph], final={}, stars={}, meta={})
+    n = []
+    real = export.hashlib.sha1
+    monkeypatch.setattr(export.hashlib, "sha1", lambda *a: n.append(1) or real(*a))
+    first = export.build(state, tmp_path / "o1", {})
+    second = export.build(state, tmp_path / "o1", {})
+    assert len(n) == 1 and first == second and (tmp_path / "o1" / ".export_cache.json").exists()
+    src.write_bytes(src.read_bytes() + b"x")  # size changed: rehash
+    export.build(state, tmp_path / "o1", {})
+    assert len(n) == 2
