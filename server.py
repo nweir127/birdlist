@@ -338,15 +338,42 @@ def list_outings():
 imports = {}  # job id -> progress, shown on the home page while originals download
 
 
+def album_page(album_key, token, auth_key):
+    """The album's next page of items, as the album page itself asks for it: (raw items, token of the page after or None)."""
+    r = httpx.post("https://photos.google.com/_/PhotosUi/data/batchexecute", params={"rpcids": "snAcKc"},
+                   data={"f.req": json.dumps([[["snAcKc", json.dumps([album_key, token, None, auth_key]), None, "generic"]]])},
+                   timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+    r.raise_for_status()
+    try:
+        line = next(ln for ln in r.text.splitlines() if ln.startswith('[["wrb.fr"'))
+        data = json.loads(json.loads(line)[0][2])
+        return data[1] or [], data[2] or None
+    except (StopIteration, ValueError, IndexError, TypeError) as e:
+        raise ValueError("Google Photos didn't return the rest of that album. Try again in a few minutes.") from e
+
+
 def album_items(url):
     """(title, [AlbumItem dict: media_key, base_url, width, height]) for a public Google Photos share link. Reads the item list the
-    album page embeds; '=d' on a photo URL serves the original file with its EXIF."""
-    page = httpx.get(url, follow_redirects=True, timeout=30, headers={"User-Agent": "Mozilla/5.0"}).text
+    album page embeds (the first 300) and asks for the pages after it; an album that comes back short of Google's own
+    count is an error, never a silent part. '=d' on a photo URL serves the original file with its EXIF."""
+    r = httpx.get(url, follow_redirects=True, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+    page = r.text
     m = re.search(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel", page, re.S)
     if not m:
         raise ValueError("That link didn't open a shared album. In Google Photos, use Share → Create link.")
     data = json.loads(m.group(1))
-    items = [dict(media_key=it[0], base_url=it[1][0], width=it[1][1], height=it[1][2]) for it in data[1]]
+    raw = {it[0]: it for it in data[1] or []}
+    token = data[2] if len(data) > 2 else None
+    seen = set()
+    while token and token not in seen:
+        seen.add(token)
+        more, token = album_page(data[3][0], token, r.url.params.get("key"))
+        raw.update((it[0], it) for it in more)
+    total = data[3][21] if seen and len(data[3]) > 21 else None
+    if token or (isinstance(total, int) and len(raw) < total):
+        raise ValueError(f"Google Photos returned only {len(raw)} of that album's {total or 'many'} items. "
+                         "Try again in a few minutes.")
+    items = [dict(media_key=it[0], base_url=it[1][0], width=it[1][1], height=it[1][2]) for it in raw.values()]
     if not items:
         raise ValueError("That album has no photos.")
     return (data[3][1] if len(data) > 3 else None) or "Google Photos album", items
@@ -448,15 +475,15 @@ def append_items(job, oid, url, new):
         if changed:
             state["photos"] += added
             state["album_url"] = url
-            if added:
-                state.update(processing=True, error=None)
+            if added:  # without a location nothing is identified yet; setting one does every photo
+                state.update(processing=not state.get("needs_place"), error=None)
             tmp = d / "state.json.tmp"
             tmp.write_text(json.dumps(state))
             tmp.replace(d / "state.json")
     if changed:
         schedule_export(oid)
     imports[job].update(phase="identifying", pids=[p["id"] for p in added])
-    if added:
+    if added and not state.get("needs_place"):
         process(oid, only={p["id"] for p in added})
         s = read_state(oid)
         if s.get("error") and not all(p["done"] for p in s["photos"] if p["id"] in imports[job]["pids"]):

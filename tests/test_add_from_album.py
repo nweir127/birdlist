@@ -150,3 +150,16 @@ def test_refused_while_processing(outing):
     with pytest.raises(HTTPException) as e:
         server.add_from_album("o1", None)
     assert e.value.status_code == 409
+
+
+def test_adding_to_an_outing_without_a_location_waits_for_one(outing, tmp_path, monkeypatch):
+    f = outing / "state.json"
+    s = json.loads(f.read_text())
+    f.write_text(json.dumps(dict(s, needs_place=True, species={})))
+    album(monkeypatch, tmp_path, [item("KEY0"), item("NEW")], {"KEY0": ("Z.JPG", None), "NEW": ("N.JPG", "2026-11-14T05:00:00")})
+    monkeypatch.setattr(server, "process", lambda *a, **k: pytest.fail("identified without a location"))
+    server.imports["j"] = dict(done=0, total=None, name="W", id=None, error=None, outing="o1")
+    server.add_album_photos("j", "o1", URL)
+    assert server.imports["j"]["error"] is None and server.imports["j"]["added"] == 1
+    s = json.loads(f.read_text())
+    assert not s["processing"] and s["needs_place"] and not s["photos"][-1]["done"]

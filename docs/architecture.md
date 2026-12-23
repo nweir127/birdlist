@@ -290,7 +290,8 @@ All routes are in `server.py`. Bodies are JSON unless marked form.
 `min_det` is only used by the server-side fallback count; the client always sends 0.3.
 
 The Google Photos import (`album_items`) fetches the share page, extracts the `AF_initDataCallback` block with key
-`ds:1`, takes each item's base URL plus `=d` (the original file with EXIF), and the album title from the same data.
+`ds:1` (the first 300 items), fetches the pages after it with the page's own `snAcKc` request, and fails if it ends up
+with fewer items than Google's count for the album. It takes each item's base URL plus `=d` (the original file with EXIF), and the album title from the same data.
 `import_album` downloads with six parallel workers, keeps the server's file name from `Content-Disposition`
 (de-duplicating clashes with part of the item key), skips non-photo files, then calls `new_outing`.
 
@@ -338,7 +339,7 @@ Grounded in the current code:
 - **Concurrency**: `write_state` is locked, but read-modify-write sequences are not, so a save that lands while a
   background thread is merging a photo can be lost (small window).
 - **No outing management**: no delete, rename or move in the UI or API.
-- **Google Photos** depends on the page's embedded data format; no pagination is attempted, so very large albums may
-  be incomplete (untested).
+- **Google Photos** depends on the page's embedded data format and its undocumented request for
+  the pages after the first 300 items; either may change.
 - Ideas: export species comments; a time-entry field for photos without EXIF; a "retry failed photos" action; per-stop
   locations from GPS for traveling outings; a delete button.
