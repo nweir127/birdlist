@@ -137,7 +137,8 @@ def build(state, outing_dir, counts):
                            media_key=ph.get("media_key"), base_url=ph.get("base_url"),
                            album_w=ph.get("album_w"), album_h=ph.get("album_h"),
                            file=str(f), file_w=w, file_h=h, has_gps=has_gps, sha1=sha1,
-                           ignored=bool(ph.get("ignored")), birds=birds))
+                           ignored=bool(ph.get("ignored")), birds=birds,
+                           **(dict(album_gone=True) if ph.get("album_gone") else {})))
     if cache != old:
         tmp = _tmp(cf)
         tmp.write_text(json.dumps(cache))

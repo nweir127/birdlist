@@ -72,7 +72,7 @@ def test_refresh_export_writes_from_current_state(monkeypatch, tmp_path):
     det = dict(x=0, y=0, w=4, h=4, code=code, user=False, det=0.9, bird=0.02, px=200, guesses=[dict(code=code, p=0.8)])
     outing(tmp_path, monkeypatch, {code: dict(n=3, comment="")},
            photos=[dict(id="p1", name="a.jpg", src=str(src), dets=[det])])
-    assert server.refresh_export("o1") == dict(ok=True)
+    assert server.refresh_export("o1") == dict(ok=True, album=None)
     out = json.loads((tmp_path / "o1" / "export.json").read_text())
     assert out["checklist"][code]["count"] == 3 and out["photos"][0]["birds"][0]["weak"] is True
     assert not (tmp_path / "o1" / "export.json.tmp").exists()

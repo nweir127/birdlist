@@ -284,6 +284,7 @@ All routes are in `server.py`. Bodies are JSON unless marked form.
 | POST | `/api/outings/{oid}/relabel` | Start re-identification. 409 if busy, 400 if no coordinates |
 | POST | `/api/outings/{oid}/classify` | `{pid, box: {x, y, w, h}}` → `{guesses, names}` for a drawn box. Blocks until models load |
 | GET | `/api/species?q=&oid=&limit=12` | Taxonomy search: substring of common or scientific name, exact banding code or species code. Regional species first, then prefix matches. Each result has `local` |
+| POST | `/api/outings/{oid}/export.json?min_det=0.3` | "Add to Birdbook": re-reads the Google Photos album (new crops and links; `album_gone` on photos taken out of it), then rewrites `export.json`. Returns `{ok, album: {recropped, gone, new} or {error} or null}`. 400 without a checklist |
 | GET | `/api/outings/{oid}/export.csv?min_det=0.3` | eBird CSV (below). 400 for Traveling without distance |
 | GET | `/api/outings/{oid}/photos.zip?min_det=0.3` | Picked photos as `media/<Common Name>/<file>`, stored uncompressed; written to `outings/<oid>/photos.zip` then sent |
 

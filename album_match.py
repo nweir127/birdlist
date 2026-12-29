@@ -89,8 +89,26 @@ def apply_album(state, url, matches):
         it = matches.get(p["id"])
         if it:
             p.update(media_key=it["media_key"], base_url=it["base_url"], album_w=it["width"], album_h=it["height"])
+            p.pop("album_gone", None)
         elif not same:
-            for k in ALBUM_FIELDS:
+            for k in (*ALBUM_FIELDS, "album_gone"):
                 p.pop(k, None)
     state["album_url"] = url
     return state
+
+
+def sync_album(state, items):
+    """Bring a (freshly read) state's album fields up to date with its own album's items, by media key: new sizes and
+    links for photos edited in Google Photos, album_gone on photos no longer there.
+    Returns {recropped: [names], gone: [names], new: album items the outing lacks}."""
+    by_key = {it["media_key"]: it for it in items}
+    keyed = [p for p in state["photos"] if p.get("media_key")]
+    recropped = [p["name"] for p in keyed if (it := by_key.get(p["media_key"]))
+                 and (it["width"], it["height"]) != (p.get("album_w"), p.get("album_h"))]
+    apply_album(state, state["album_url"], {p["id"]: by_key[p["media_key"]] for p in keyed if p["media_key"] in by_key})
+    gone = [p for p in keyed if p["media_key"] not in by_key]
+    for p in gone:
+        p["album_gone"] = True
+    # a photo without a key may be any of the items, so then there is no telling which are new
+    new = len(by_key.keys() - {p["media_key"] for p in keyed}) if len(keyed) == len(state["photos"]) else 0
+    return dict(recropped=recropped, gone=[p["name"] for p in gone if not p.get("ignored")], new=new)

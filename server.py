@@ -19,7 +19,7 @@ from PIL import Image, UnidentifiedImageError
 
 import export
 import pipeline as P
-from album_match import apply_album, match_album, match_items, probe
+from album_match import apply_album, match_album, match_items, probe, sync_album
 
 HERE = Path(__file__).parent
 log = logging.getLogger("birdlist")
@@ -508,6 +508,28 @@ def add_from_album(oid: str, body: dict | None = None):
     return dict(job=job)
 
 
+def refresh_album(oid, url):
+    """Re-read the outing's album and update its photos' album fields: sync_album's summary, {error}, or None."""
+    if not url:
+        return None
+    try:
+        _, items = album_items(url)
+    except Exception as e:
+        log.warning("album of %s not re-read: %s", oid, e)
+        return dict(error="Couldn't read the Google Photos album, so changes made there since the import may be missing")
+    with lock:  # reading the album took a moment: re-read, change only the album fields, replace atomically
+        state = read_state(oid)
+        if state.get("album_url") != url or state.get("processing") or state.get("relabel"):
+            return None  # processing rewrites the state itself
+        before = json.dumps(state)
+        out = sync_album(state, items)
+        if json.dumps(state) != before:
+            tmp = odir(oid) / "state.json.tmp"
+            tmp.write_text(json.dumps(state))
+            tmp.replace(odir(oid) / "state.json")
+    return out
+
+
 ALBUM_LINK = re.compile(r"https://(photos\.app\.goo\.gl|photos\.google\.com/share)/\S+")
 
 
@@ -806,14 +828,18 @@ def export_csv(oid: str, min_det: float = 0.3):
 
 @app.post("/api/outings/{oid}/export.json")
 def refresh_export(oid: str, min_det: float = 0.3):
-    """Rewrite export.json from the current state, so Birdbook sees corrections made after the eBird download.
-    Uses the checklist prepared on the Send to eBird page (final); without one there is nothing to hand off."""
+    """Rewrite export.json from the current state, so Birdbook sees corrections made after the eBird download, and
+    the album as it is now: crops made in Google Photos since the import, photos taken out of it.
+    Uses the checklist prepared on the Send to eBird page (final); without one there is nothing to hand off.
+    `album` says what changed there; {error} when it couldn't be read, which never stops the hand-off."""
     state = read_state(oid)
     if not state.get("final"):
         raise HTTPException(400, "No checklist yet. Download the checklist on the Send to eBird page first.")
+    album = refresh_album(oid, state.get("album_url"))
+    state = read_state(oid)
     _, counts = export_counts(state, min_det)
     export.write(state, odir(oid), counts)
-    return dict(ok=True)
+    return dict(ok=True, album=album)
 
 
 @app.get("/api/outings/{oid}/photos.zip")
