@@ -471,9 +471,18 @@ function bestPhoto(code) {
 const autoPhotos = code => [...new Set([tally()[code]?.src, bestPhoto(code)].filter(Boolean))];
 const stars = code => S.stars[code] ?? autoPhotos(code);
 
-const saveNow = () => api(`/api/outings/${S.id}`, {method:'PUT', headers:{'content-type':'application/json'},
+const putOuting = () => api(`/api/outings/${S.id}`, {method:'PUT', headers:{'content-type':'application/json'},
   body: JSON.stringify({meta:S.meta, counts:S.counts, extra:S.extra, stars:S.stars, breaks:S.breaks, summable:S.summable, via:S.via,
     final:S.final, photos:S.photos.filter(p => p.done).map(p => ({id:p.id, dets:p.dets, flocks:p.flocks || [], ignored:!!p.ignored}))})});
+// the server works the clock correction out again when the location moves (camera_clock.py)
+async function saveNow() {
+  const id = S.id, r = await putOuting();
+  if (S.id === id && !S.meta.clock_typed && r.clock_offset_min != null && r.clock_offset_min !== S.meta.clock_offset_min) {
+    S.meta.clock_offset_min = r.clock_offset_min;
+    if (!$('#details').classList.contains('hidden')) { showActual(); clockNote(); }
+  }
+  return r;
+}
 function save() {
   clearTimeout(saveT);
   saveT = setTimeout(() => saveNow().catch(e => toast('Not saved: ' + e.message)), 500);
@@ -598,8 +607,12 @@ function firstCorrected() {
   if (!S.meta.first) return null;
   return new Date(new Date(S.meta.first).getTime() + S.meta.clock_offset_min * 60000);
 }
+function showActual() {
+  const f = firstCorrected();
+  if (f) { $('#actualTime').value = `${pad(f.getHours())}:${pad(f.getMinutes())}`; $('#actualDate').value = `${f.getFullYear()}-${pad(f.getMonth()+1)}-${pad(f.getDate())}`; }
+}
 function renderDetails() {
-  const m = S.meta, f = firstCorrected();
+  const m = S.meta;
   const raw = m.first ? new Date(m.first) : null;
   $('#camTime').textContent = raw && !m.time_manual ? raw.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) : 'no time in photos';
   const gps = S.photos.some(p => p.gps);
@@ -609,7 +622,7 @@ function renderDetails() {
   const sk = S.skipped || [];
   $('#skippedNote').classList.toggle('hidden', !sk.length);
   $('#skippedNote').textContent = sk.length ? `${sk.length} file${sk.length > 1 ? 's' : ''} couldn't be opened and ${sk.length > 1 ? 'were' : 'was'} left out: ${sk.map(f => f.name).join(', ')}` : '';
-  if (f) { $('#actualTime').value = `${pad(f.getHours())}:${pad(f.getMinutes())}`; $('#actualDate').value = `${f.getFullYear()}-${pad(f.getMonth()+1)}-${pad(f.getDate())}`; }
+  showActual();
   const span = m.first && m.last && !m.time_manual ? Math.max(1, Math.round((new Date(m.last) - new Date(m.first)) / 60000)) : '';
   m.duration ??= span;
   $('#duration').value = m.duration;
@@ -688,7 +701,12 @@ function clockNote() {
     $('.clock .was').style.textDecoration = 'none'; return;
   }
   const o = S.meta.clock_offset_min, h = Math.floor(Math.abs(o) / 60), mm = Math.abs(o) % 60;
-  $('#clockNote').textContent = o ? `Shifting every photo by ${o > 0 ? '+' : '−'}${h} h${mm ? ` ${mm} min` : ''}. This correction is remembered for your ${S.meta.camera}.` : `Camera clock taken as correct for your ${S.meta.camera}.`;
+  const z = S.meta.camera_tz, auto = z != null && !S.meta.clock_typed && S.meta.lat != null;
+  const utc = z != null && `UTC${z < 0 ? '−' : '+'}${Math.floor(Math.abs(z) / 60)}${z % 60 ? ':' + pad(Math.abs(z) % 60) : ''}`;
+  const by = `Shifting every photo by ${o > 0 ? '+' : '−'}${h} h${mm ? ` ${mm} min` : ''}`;
+  $('#clockNote').textContent = auto
+    ? o ? `${by}: your ${S.meta.camera} was set to ${utc}, which isn't the time at this location.` : `Your ${S.meta.camera} was set to the time at this location (${utc}).`
+    : o ? `${by}. This correction is remembered for your ${S.meta.camera}.` : `Camera clock taken as correct for your ${S.meta.camera}.`;
   $('.clock .was').style.textDecoration = o ? '' : 'none';
 }
 const localIso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
@@ -702,6 +720,7 @@ function setActual() {
   }
   const raw = new Date(S.meta.first); raw.setSeconds(0, 0);
   S.meta.clock_offset_min = Math.round((actual - raw) / 60000);
+  S.meta.clock_typed = true;
   clockNote(); save();
 }
 $('#actualTime').onchange = setActual; $('#actualDate').onchange = setActual;

@@ -103,7 +103,7 @@ listed in `.gitignore`.
 | `outings/_uploads/<8 hex>/` | Original photos copied in by drag-and-drop, the file pickers, zips (extracted), and Google Photos imports. `state.json` points at these files. | Only if you accept that re-identification and photo export fall back to the 2400 px previews. |
 | `data/ebird_taxonomy.csv` | eBird species taxonomy, downloaded once. | Yes; re-downloaded on next start. |
 | `data/inat_<lat>_<lng>_<radius>_<month>.json` | Cached iNaturalist species list for a location (rounded to 0.01°), radius (30 km) and month (`None` if photos had no time). | Yes; re-fetched when next needed. |
-| `data/cameras.json` | Clock offset in minutes per camera model, e.g. `{"X-T50": 480}`. | Yes; corrections are forgotten. |
+| `data/cameras.json` | Clock corrections typed in Details, in minutes per camera model, e.g. `{"Canon EOS 70D": -17}`; for a camera that saves its time zone, `"X-T50 (beyond its time zone)"` holds only what the zone doesn't explain. | Yes; corrections are forgotten. |
 | `yolo11l.pt` | YOLO11-L weights. | Yes; re-downloaded on next start. |
 | `~/.cache/huggingface/hub/models--imageomics--bioclip-2/` | BioCLIP 2 weights (outside the project). | Yes; re-downloaded on next start. |
 
@@ -141,7 +141,7 @@ There is no delete or export-outing function in the app.
 |---|---|---|
 | Species lists | `data/inat_*.json` | Each outing's next processing or re-identification re-fetches the list from iNaturalist. Existing IDs don't change until you re-identify. |
 | One location's list | the matching `data/inat_<lat>_<lng>_30_<month>.json` | As above, for that place and month. |
-| Camera clock corrections | `data/cameras.json`, or edit the JSON | New outings start with no correction. Existing outings keep their own `clock_offset_min`. Note that saving any outing's details writes its offset back to this file. |
+| Camera clock corrections | `data/cameras.json`, or edit the JSON | New outings start with no correction. Existing outings keep their own `clock_offset_min`. Only typing a new start time writes to this file. |
 | eBird taxonomy | `data/ebird_taxonomy.csv` (with the server stopped) | Re-downloaded on next start. Do this after eBird's annual taxonomy update. |
 | Models | `yolo11l.pt`, the BioCLIP 2 folder in the Hugging Face cache | Re-downloaded on next start. |
 

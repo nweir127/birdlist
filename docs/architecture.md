@@ -53,7 +53,8 @@ Files Pillow can't open (`UnidentifiedImageError`, `OSError`) are skipped into `
 import fails with 400. HEIC opens through `pillow-heif`, registered in `pipeline.py`. Uploaded, zipped and album files
 are written through `unique()`, so repeated names become `name-2.ext`, `name-3.ext`.
 
-The camera's stored clock offset is applied from `data/cameras.json`. Defaults: protocol Traveling, 1 observer,
+The clock correction comes from `camera_clock.py`: the location's time zone less the one the camera saved in its photos
+(EXIF `OffsetTimeOriginal`), else the camera's stored offset in `data/cameras.json`. Defaults: protocol Traveling, 1 observer,
 complete false. If the outing has coordinates, processing starts in a thread; otherwise `needs_place` is set and it
 waits for `POST /process`.
 
@@ -177,7 +178,9 @@ referenced, where `band` is the banding code and `cls` is `once`, `territory` or
 |---|---|
 | `location`, `lat`, `lng`, `state`, `country` | Place; codes as eBird expects (`CA`, `US`) |
 | `camera` | EXIF model, or `unknown` |
-| `clock_offset_min` | Minutes added to every photo time; mirrored into `data/cameras.json` on every save of `meta` |
+| `clock_offset_min` | Minutes added to every photo time. Recomputed on save from `camera_tz` and the location until the owner types a time |
+| `camera_tz` | Minutes east of UTC the camera's clock was set to, if most photos say so |
+| `clock_typed` | True once the owner typed the start time: `clock_offset_min` then stands, and is remembered in `data/cameras.json` |
 | `first`, `last` | Earliest and latest raw EXIF times (ISO, no time zone). If the photos have none, the start time typed in Details is stored in both, less `clock_offset_min` |
 | `time_manual` | True when `first` was typed in rather than read from photos |
 | `duration` | Minutes; set by the client (defaults to `last − first`, minimum 1) |
@@ -278,7 +281,7 @@ All routes are in `server.py`. Bodies are JSON unless marked form.
 | POST | `/api/outings/from-album` | Form `url`: Google Photos share link. Starts a download job. Returns `{job}` |
 | GET | `/api/imports/{job}` | Album job progress: `{done, total, name, id, error}`; `id` is set when the outing exists |
 | GET | `/api/outings/{oid}` | Full state plus `names` |
-| PUT | `/api/outings/{oid}` | Save user-editable fields (see above); also updates `data/cameras.json` when `meta` is sent |
+| PUT | `/api/outings/{oid}` | Save user-editable fields (see above); returns `{ok, clock_offset_min}`. A newly typed clock correction is remembered in `data/cameras.json` |
 | GET | `/api/outings/{oid}/img/{kind}/{pid}.jpg` | `kind` is `preview` or `thumb`; cached for a day |
 | POST | `/api/outings/{oid}/process` | Start or resume processing (photos not yet `done`). 409 if busy, 400 if no coordinates |
 | POST | `/api/outings/{oid}/relabel` | Start re-identification. 409 if busy, 400 if no coordinates |

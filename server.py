@@ -17,6 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image, UnidentifiedImageError
 
+import camera_clock
 import export
 import pipeline as P
 from album_match import apply_album, match_album, match_items, probe, sync_album
@@ -265,6 +266,8 @@ def photo_entries(files, start, items_by_file=None, sha1s=None):
         ph = dict(id=f"p{start + len(photos):04d}", name=f.name, src=str(f),
                   sha1=(sha1s or {}).get(f) or export.sha1_file(f),
                   time=t.isoformat() if t else None, gps=gps, dets=[], done=False)
+        if t and (zone := camera_clock.exif_zone(img.getexif())) is not None:
+            ph["camera_tz"] = zone
         if it := (items_by_file or {}).get(f.name):  # Google Photos identity, for downstream tools
             ph.update(media_key=it["media_key"], base_url=it["base_url"], album_w=it["width"], album_h=it["height"])
         photos.append(ph)
@@ -287,11 +290,12 @@ def new_outing(name, files, album_url=None, items_by_file=None):
         place["lat"], place["lng"] = gps
     times = [p["time"] for p in photos if p["time"]]
     cam = (model or "unknown").strip()
-    offset = cameras().get(cam, 0)
     meta = dict(location=place["name"], lat=place["lat"], lng=place["lng"], state=place["state"],
-                country=place["country"], camera=cam, clock_offset_min=offset,
+                country=place["country"], camera=cam,
+                camera_tz=camera_clock.outing_zone([p.get("camera_tz") for p in photos if p["time"]]),
                 first=min(times) if times else None, last=max(times) if times else None,
                 protocol="Traveling", observers=1, distance_mi="", complete=False, comments="")
+    meta["clock_offset_min"] = camera_clock.correction(meta, cameras())
     state = dict(id=oid, name=name, meta=meta, photos=photos, species={}, counts={},
                  extra=[], stars={}, breaks={}, summable={}, via={}, auto_breaks=None, skipped=skipped, album_url=album_url,
                  processing=place["lat"] is not None, needs_place=place["lat"] is None, created=time.time())
@@ -669,6 +673,7 @@ def get_outing(oid: str):
 @app.put("/api/outings/{oid}")
 def put_outing(oid: str, body: dict):
     cur = read_state(oid)
+    was = cur["meta"].get("clock_offset_min")
     for k in ("meta", "counts", "extra", "stars", "breaks", "summable", "via", "final"):
         if k in body:
             cur[k] = body[k]
@@ -680,11 +685,14 @@ def put_outing(oid: str, body: dict):
                 p["flocks"] = by_id[p["id"]].get("flocks", [])
                 p["ignored"] = by_id[p["id"]].get("ignored", False)
     if "meta" in body:
-        cams = cameras()
-        cams[cur["meta"]["camera"]] = cur["meta"]["clock_offset_min"]
-        CAMERAS.write_text(json.dumps(cams))
+        m, cams = cur["meta"], cameras()
+        if m.get("camera_tz") is not None and not m.get("clock_typed"):
+            m["clock_offset_min"] = camera_clock.correction(m, cams)  # follows the location
+        elif m["clock_offset_min"] != was:  # only what was just typed: saving an old outing must not bring its back
+            camera_clock.remember(m, cams)
+            CAMERAS.write_text(json.dumps(cams))
     write_state(oid, cur)
-    return dict(ok=True)
+    return dict(ok=True, clock_offset_min=cur["meta"].get("clock_offset_min"))
 
 
 @app.get("/api/outings/{oid}/img/{kind}/{pid}.jpg")

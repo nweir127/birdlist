@@ -76,8 +76,9 @@ pass has finished.
 
 - **Camera says first photo at** shows the time from the first photo's metadata, struck through if you corrected it.
 - **Actual time of first photo** and **Date**: if your camera's clock is wrong (a common case after a time zone change
-  or daylight saving), enter the true time and date of the first photo. Every photo shifts by the same amount. The
-  correction is remembered for that camera model and applied to its next outings automatically.
+  or daylight saving), enter the true time and date of the first photo. Every photo shifts by the same amount. If
+  your camera saves its time zone in its photos, Birdlist compares it with the location and fills in the right time by
+  itself, so a camera left on another zone needs nothing. A time you type wins, and is remembered for that camera model.
 - **Duration (minutes)** starts as the time between the first and last photo. Extend it if you birded before or after
   photographing.
 - **Protocol**: Traveling (the default), Stationary or Incidental.
@@ -369,7 +370,8 @@ and click **Count each stop separately** if the birds were different, or type th
 
 **The times are off by hours.**
 The camera clock is wrong. On Details, enter the true time and date of the first photo. The correction applies to the
-whole outing and is remembered for that camera.
+whole outing and is remembered for that camera. A camera merely left on another time zone is corrected automatically
+once the location is right, if it saves its zone in the photos.
 
 **The checklist has a species I didn't see.**
 Click its name to jump to the photo, then correct or remove the boxes. If it is only in one photo you don't trust,
